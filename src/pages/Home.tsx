@@ -76,6 +76,14 @@ export default function Home() {
               <Link to={`/rutas/${chosenRoute.id}`}><button className="btn btn-secondary">Ver detalle</button></Link>
               <Link to="/caminar"><button className="btn btn-primary">Iniciar caminata</button></Link>
             </div>
+            {chosenRoute.indications && chosenRoute.indications.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <h4 style={{ margin: "4px 0" }}>Calles del recorrido</h4>
+                <ol style={{ margin: 0, paddingLeft: 18, fontSize: "0.85rem" }}>
+                  {chosenRoute.indications.map((ind, i) => <li key={i}>{ind}</li>)}
+                </ol>
+              </div>
+            )}
           </div>
         ) : (
           <p style={{ color: "#6b7280", fontSize: "0.85rem", marginTop: 8 }}>No hay ruta elegida. Selecciona una en el desplegable o en la pantalla de Rutas.</p>
