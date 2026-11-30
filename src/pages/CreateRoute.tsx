@@ -21,7 +21,7 @@ export default function CreateRoute() {
   const { pos } = useUserLocation();
   const center = pos || [37.2169243, -7.3973623] as LatLng;
 
-  const [mode, setMode] = useState<"manual" | "auto" | "random">("manual");
+  const [mode, setMode] = useState<"manual" | "auto" | "random" | "streets">("manual");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [difficulty, setDifficulty] = useState<Difficulty>("Fácil");
@@ -36,6 +36,8 @@ export default function CreateRoute() {
   const [streets, setStreets] = useState<string[]>([]);
   const [calculating, setCalculating] = useState(false);
   const [error, setError] = useState("");
+  const [startStreet, setStartStreet] = useState("");
+  const [endStreet, setEndStreet] = useState("");
 
   function addPoint(p: LatLng) {
     setPoints((prev) => [...prev, p]);
@@ -135,6 +137,58 @@ export default function CreateRoute() {
     await generateCore(origin, diff, target, `aleatoria · ${nb.name}`);
   }
 
+  async function geocodeStreet(q: string): Promise<LatLng | null> {
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ", Ayamonte, Huelva")}&limit=1`, { headers: { "Accept-Language": "es" } });
+      const json = await res.json();
+      if (Array.isArray(json) && json.length) return [Number(json[0].lat), Number(json[0].lon)];
+    } catch {}
+    return null;
+  }
+
+  async function generateByStreets() {
+    if (!startStreet.trim() || !endStreet.trim()) { setError("Indica calle de salida y de llegada."); return; }
+    setGenerating(true);
+    setError("");
+    const s = await geocodeStreet(startStreet);
+    const e = await geocodeStreet(endStreet);
+    if (!s || !e) { setGenerating(false); setError("No se pudieron localizar las calles."); return; }
+    // generar varias rutas con desvíos para alargar el recorrido
+    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[] } | null = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const mid1 = offsetKm(s, (haversineM(s, e) / 1000) * 0.5, Math.random() * 2 * Math.PI);
+      const mid2 = offsetKm(e, (haversineM(s, e) / 1000) * 0.3, Math.random() * 2 * Math.PI);
+      const wps: LatLng[] = [s, mid1, mid2, e];
+      try {
+        const r = await fetchFootRoute(wps);
+        const dist = r.distanceM / 1000;
+        if (!best || dist > best.distance) {
+          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets };
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    setGenerating(false);
+    if (!best) {
+      // fallback directo
+      try {
+        const r = await fetchFootRoute([s, e]);
+        best = { points: [s, e], geometry: r.geometry, distance: r.distanceM / 1000, streets: r.streets };
+      } catch {
+        setError("No se pudo generar la ruta.");
+        return;
+      }
+    }
+    setPoints(best.points);
+    setGeometry(best.geometry);
+    setDistanceKm(best.distance);
+    setStreets(best.streets);
+    setDifficulty("Moderada");
+    setTargetKm(Number(best.distance.toFixed(1)));
+    setName(`Ruta ${startStreet} → ${endStreet} (${best.distance.toFixed(1)} km)`);
+    setDescription(`Ruta alargada de ${startStreet} a ${endStreet}, evitando el camino más corto.`);
+  }
+
   async function calculate() {
     if (points.length < 2) { setError("Añade al menos 2 puntos."); return; }
     setCalculating(true);
@@ -201,6 +255,7 @@ export default function CreateRoute() {
           <button className={"btn " + (mode === "manual" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("manual")}>Manual</button>
           <button className={"btn " + (mode === "auto" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("auto")}>Automática</button>
           <button className={"btn " + (mode === "random" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("random")}>Aleatoria</button>
+          <button className={"btn " + (mode === "streets" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("streets")}>Por calles</button>
         </div>
         {mode === "manual" && <p style={{ fontSize: "0.8rem", color: "#6b7280" }}>Toca el mapa para añadir puntos. Calcula la ruta real y guárdala.</p>}
         {mode === "random" && (
@@ -209,6 +264,20 @@ export default function CreateRoute() {
             <div className="row" style={{ marginTop: 8 }}>
               <button className="btn btn-primary" onClick={generateRandom} disabled={generating}>
                 {generating ? "Generando..." : "Generar ruta aleatoria"}
+              </button>
+            </div>
+          </div>
+        )}
+        {mode === "streets" && (
+          <div>
+            <p style={{ fontSize: "0.8rem", color: "#6b7280" }}>Indica la calle de salida y la de llegada. Se generará una ruta más larga que el camino más corto, pasando por desvíos.</p>
+            <label>Calle de salida</label>
+            <input value={startStreet} onChange={(e) => setStartStreet(e.target.value)} placeholder="Ej: Calle Sor Eloisa" />
+            <label style={{ marginTop: 8 }}>Calle de llegada</label>
+            <input value={endStreet} onChange={(e) => setEndStreet(e.target.value)} placeholder="Ej: Avenida de la Constitución" />
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary" onClick={generateByStreets} disabled={generating}>
+                {generating ? "Generando..." : "Generar ruta larga"}
               </button>
             </div>
           </div>
