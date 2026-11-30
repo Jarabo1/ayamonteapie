@@ -66,21 +66,57 @@ export default function Walk() {
     } catch {}
   }
 
+  function bearing(a: LatLng, b: LatLng): number {
+    const toRad = (x: number) => (x * Math.PI) / 180;
+    const y = Math.sin(toRad(b[1] - a[1])) * Math.cos(toRad(b[0]));
+    const x = Math.cos(toRad(a[0])) * Math.sin(toRad(b[0])) - Math.sin(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.cos(toRad(b[1] - a[1]));
+    return (Math.atan2(y, x) * 180) / Math.PI;
+  }
+  function turnDir(geom: LatLng[], i: number): string {
+    if (i <= 0 || i >= geom.length - 1) return "recto";
+    const b1 = bearing(geom[i - 1], geom[i]);
+    const b2 = bearing(geom[i], geom[i + 1]);
+    let diff = b2 - b1;
+    while (diff > 180) diff -= 360;
+    while (diff < -180) diff += 360;
+    if (diff > 30) return "izquierda";
+    if (diff < -30) return "derecha";
+    return "recto";
+  }
+
   function guide(pos: LatLng) {
     const r = chosenRouteRef.current;
     if (!r || !r.geometry || r.geometry.length < 2 || !r.indications || !r.indications.length) return;
-    const geom = r.geometry;
+    const geom = r.geometry as LatLng[];
     let best = 0;
     let bestD = Infinity;
     for (let i = 0; i < geom.length; i++) {
       const d = haversineM(pos, geom[i]);
       if (d < bestD) { bestD = d; best = i; }
     }
+    if (bestD > 40 && !recalcRef.current) {
+      recalcRef.current = true;
+      const end = geom[geom.length - 1];
+      import("../utils/geo").then(({ fetchFootRoute }) => {
+        fetchFootRoute([pos, end]).then((rr) => {
+          if (chosenRouteRef.current) {
+            chosenRouteRef.current = { ...chosenRouteRef.current, geometry: rr.geometry, indications: rr.streets.length ? rr.streets : chosenRouteRef.current.indications };
+            setChosenRoute(chosenRouteRef.current);
+            lastSpokenIdxRef.current = -1;
+            speak("Te has desviado. Recalculando ruta.");
+          }
+        }).catch(() => {}).finally(() => { recalcRef.current = false; });
+      });
+      return;
+    }
     const progress = best / (geom.length - 1);
     const idx = Math.min(r.indications.length - 1, Math.floor(progress * r.indications.length));
     if (idx > lastSpokenIdxRef.current) {
       lastSpokenIdxRef.current = idx;
-      speak(r.indications[idx]);
+      const dir = turnDir(geom, best);
+      const street = r.indications[idx];
+      const dirText = dir === "recto" ? "" : ` a la ${dir}`;
+      speak(`Toma la próxima${dirText}: ${street}.`);
     }
   }
 
@@ -109,6 +145,7 @@ export default function Walk() {
   const lastSpokenIdxRef = useRef<number>(-1);
   const lastMoveRef = useRef<number>(0);
   const autoPauseRef = useRef<boolean>(true);
+  const recalcRef = useRef<boolean>(false);
   const chosenRouteRef = useRef<Route | null>(null);
 
   useEffect(() => {
