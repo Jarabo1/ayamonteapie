@@ -4,6 +4,65 @@ import { formatDuration, formatSpeed } from "../utils/geo";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import type { Walk } from "../types";
 
+function dayKey(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function computeStreaks(walks: Walk[]): { current: number; best: number; activeDays: number } {
+  const days = new Set(walks.map((w) => dayKey(w.startedAt)));
+  const activeDays = days.size;
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const cursor = new Date(today);
+  if (!days.has(dayKey(cursor.getTime()))) cursor.setDate(cursor.getDate() - 1);
+  let current = 0;
+  while (days.has(dayKey(cursor.getTime()))) {
+    current++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  const sorted = Array.from(days).sort();
+  let best = 0;
+  let run = 0;
+  let prevKey = "";
+  for (const key of sorted) {
+    const d = new Date(key + "T00:00:00");
+    const prev = new Date(d);
+    prev.setDate(d.getDate() - 1);
+    run = prevKey && dayKey(prev.getTime()) === prevKey ? run + 1 : 1;
+    if (run > best) best = run;
+    prevKey = key;
+  }
+  return { current, best, activeDays };
+}
+
+function sumKm(walks: Walk[], from: number, to: number): number {
+  return walks.filter((w) => w.startedAt >= from && w.startedAt < to).reduce((s, w) => s + w.distanceM, 0) / 1000;
+}
+
+function CompareRow({ label, cur, prev, prevLabel }: { label: string; cur: number; prev: number; prevLabel: string }) {
+  const diff = cur - prev;
+  const pct = prev > 0 ? (diff / prev) * 100 : null;
+  const arrow = diff > 0.001 ? "▲" : diff < -0.001 ? "▼" : "▬";
+  const color = diff > 0.001 ? "#2e7d5b" : diff < -0.001 ? "#b91c1c" : "#6b7280";
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid #f3f4f6" }}>
+      <div>
+        <div style={{ fontWeight: 600 }}>{label}</div>
+        <div style={{ fontSize: 12, color: "#6b7280" }}>vs {prevLabel}: {prev.toFixed(2)} km</div>
+      </div>
+      <div style={{ textAlign: "right" }}>
+        <div style={{ fontWeight: 700 }}>{cur.toFixed(2)} km</div>
+        <div style={{ fontSize: 12, color }}>
+          {arrow} {pct === null ? (cur > 0 ? "nuevo" : "—") : `${Math.abs(pct).toFixed(0)}%`}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Stats() {
   const [walks, setWalks] = useState<Walk[]>([]);
   const [weight, setWeight] = useState<number>(70);
@@ -19,6 +78,23 @@ export default function Stats() {
   const _now = new Date();
   const _start = new Date(_now); _start.setDate(_now.getDate() - _now.getDay()); _start.setHours(0,0,0,0);
   const weeklyKm = walks.filter((w) => w.startedAt >= _start.getTime()).reduce((s,w)=>s+w.distanceM,0)/1000;
+
+  const streak = computeStreaks(walks);
+  const bestSpeed = walks.length ? Math.max(...walks.map((w) => w.avgSpeedKmh)) : 0;
+
+  const today = new Date();
+  const weekStart = new Date(today);
+  weekStart.setDate(today.getDate() - today.getDay());
+  weekStart.setHours(0, 0, 0, 0);
+  const prevWeekStart = new Date(weekStart);
+  prevWeekStart.setDate(weekStart.getDate() - 7);
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const endTs = Date.now() + 1;
+  const thisWeekKm = sumKm(walks, weekStart.getTime(), endTs);
+  const prevWeekKm = sumKm(walks, prevWeekStart.getTime(), weekStart.getTime());
+  const thisMonthKm = sumKm(walks, monthStart.getTime(), endTs);
+  const prevMonthKm = sumKm(walks, prevMonthStart.getTime(), monthStart.getTime());
 
   // weekly (last 7 days)
   const now = new Date();
@@ -57,6 +133,9 @@ export default function Stats() {
           {totalKm >= 25 && <li>Más de 25 km acumulados</li>}
           {walks.length >= 10 && <li>10 caminatas realizadas</li>}
           {bestDist >= 10 && <li>Récord de 10 km en una caminata</li>}
+          {streak.best >= 3 && <li>Racha de 3 días caminando</li>}
+          {streak.best >= 7 && <li>Racha de 7 días caminando 🔥</li>}
+          {bestSpeed >= 6 && <li>Ritmo de 6 km/h en una caminata</li>}
           {weeklyKm >= goalKm && goalKm > 0 && <li>Objetivo semanal cumplido 🎯</li>}
           {walks.length === 0 && <li>Aún sin logros: ¡sal a caminar!</li>}
         </ul>
@@ -74,8 +153,36 @@ export default function Stats() {
         <div className="stat"><div className="val">{formatDuration(totalSec)}</div><div className="lbl">tiempo total</div></div>
         <div className="stat"><div className="val">{avgDist.toFixed(2)}</div><div className="lbl">km media</div></div>
         <div className="stat"><div className="val">{formatSpeed(avgSpeed)}</div><div className="lbl">vel. media</div></div>
-        <div className="stat"><div className="val">{bestDist.toFixed(2)}</div><div className="lbl">mejor distancia</div></div>
-        <div className="stat"><div className="val">{formatDuration(bestDur)}</div><div className="lbl">récord duración</div></div>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Rachas</h3>
+        <div className="stat-grid">
+          <div className="stat"><div className="val">{streak.current}</div><div className="lbl">días seguidos</div></div>
+          <div className="stat"><div className="val">{streak.best}</div><div className="lbl">mejor racha</div></div>
+          <div className="stat"><div className="val">{streak.activeDays}</div><div className="lbl">días activos</div></div>
+        </div>
+        <p style={{ fontSize: "0.85rem", color: "#6b7280", margin: "8px 0 0" }}>
+          {streak.current > 0
+            ? `¡Llevas ${streak.current} ${streak.current === 1 ? "día" : "días"} seguido${streak.current === 1 ? "" : "s"} caminando!`
+            : "Camina hoy para empezar una racha."}
+        </p>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Récords personales</h3>
+        <div className="stat-grid">
+          <div className="stat"><div className="val">{bestDist.toFixed(2)}</div><div className="lbl">mejor distancia (km)</div></div>
+          <div className="stat"><div className="val">{formatDuration(bestDur)}</div><div className="lbl">mejor duración</div></div>
+          <div className="stat"><div className="val">{formatSpeed(bestSpeed)}</div><div className="lbl">mejor vel. media</div></div>
+          <div className="stat"><div className="val">{streak.best}</div><div className="lbl">mejor racha (días)</div></div>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Comparativa</h3>
+        <CompareRow label="Esta semana" cur={thisWeekKm} prev={prevWeekKm} prevLabel="semana anterior" />
+        <CompareRow label="Este mes" cur={thisMonthKm} prev={prevMonthKm} prevLabel="mes anterior" />
       </div>
       <div className="card">
         <h3>Actividad semanal (km)</h3>
