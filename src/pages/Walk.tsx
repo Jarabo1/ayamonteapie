@@ -4,6 +4,7 @@ import MapView from "../components/MapView";
 import { START_POINT } from "../data/routes";
 import { haversineM, formatDistance, formatDuration, formatSpeed, estimateCalories } from "../utils/geo";
 import { saveWalk, getAllCustomRoutes, getChosenRouteId, getKV, getEmergencyContact, getSafetySettings } from "../utils/storage";
+import { readWalkSession, writeWalkSession, clearWalkSession } from "../utils/walkSession";
 import { routes as staticRoutes } from "../data/routes";
 import type { TrackPoint, LatLng, Route, GuidanceStep, EmergencyContact } from "../types";
 
@@ -28,6 +29,7 @@ export default function Walk() {
   const [offRouteAlertM, setOffRouteAlertM] = useState<number>(50);
   const [offRouteM, setOffRouteM] = useState<number | null>(null);
   const [sosOpen, setSosOpen] = useState<boolean>(false);
+  const [restored, setRestored] = useState<boolean>(false);
   useEffect(() => { autoPauseRef.current = autoPause; }, [autoPause]);
 
   function currentPosition(): LatLng | null {
@@ -226,9 +228,28 @@ export default function Walk() {
   }
 
   const startedAtRef = useRef<number>(0);
+  const statusRef = useRef<typeof status>(status);
+  useEffect(() => { statusRef.current = status; }, [status]);
 
   useEffect(() => {
     (async () => {
+      const saved = readWalkSession();
+      if (saved) {
+        pointsRef.current = saved.points;
+        setPoints(saved.points);
+        startedAtRef.current = saved.startedAt;
+        pausedMsRef.current = saved.pausedMs;
+        const last = saved.points[saved.points.length - 1];
+        pausedAtRef.current = saved.status === "paused" && saved.pausedAt
+          ? saved.pausedAt
+          : last?.timestamp || Date.now();
+        maxSpeedRef.current = saved.maxSpeedKmh || 0;
+        if (last) setPos([last.lat, last.lng]);
+        setStatus("paused");
+        statusRef.current = "paused";
+        setRestored(true);
+        setInstruction("Caminata recuperada. Pulsa REANUDAR para continuar.");
+      }
       const id = await getChosenRouteId();
       if (id) {
         const custom = await getAllCustomRoutes();
@@ -266,6 +287,67 @@ export default function Walk() {
 
   useEffect(() => { offRouteAlertRef.current = offRouteAlert; }, [offRouteAlert]);
   useEffect(() => { offRouteAlertMRef.current = offRouteAlertM; }, [offRouteAlertM]);
+
+  function persistSession(forcePaused = false) {
+    const st = statusRef.current;
+    if (st !== "running" && st !== "paused") return;
+    const isPaused = st === "paused" || forcePaused;
+    const pausedAt = isPaused
+      ? st === "paused"
+        ? pausedAtRef.current || Date.now()
+        : Date.now()
+      : 0;
+    writeWalkSession({
+      status: isPaused ? "paused" : "running",
+      startedAt: startedAtRef.current,
+      pausedMs: pausedMsRef.current,
+      pausedAt,
+      points: pointsRef.current,
+      maxSpeedKmh: maxSpeedRef.current,
+      routeId: chosenRouteRef.current?.id,
+      routeName: chosenRouteRef.current?.name,
+    });
+  }
+
+  // Guarda la sesión cada 10 s para poder recuperarla si se cierra la app.
+  useEffect(() => {
+    if (status !== "running" && status !== "paused") return;
+    const iv = window.setInterval(() => persistSession(), 10000);
+    return () => window.clearInterval(iv);
+  }, [status]);
+
+  // Al salir de la pantalla se pausa y se guarda. El retardo evita el falso
+  // desmontaje que hace React StrictMode en desarrollo.
+  const leaveTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (leaveTimerRef.current !== null) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+    return () => {
+      leaveTimerRef.current = window.setTimeout(() => {
+        leaveTimerRef.current = null;
+        persistSession(true);
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
+        releaseWakeLock();
+        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      }, 0);
+    };
+  }, []);
+
+  useEffect(() => {
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      if (statusRef.current === "running" || statusRef.current === "paused") {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   useEffect(() => {
     let iv: any = null;
@@ -315,10 +397,13 @@ export default function Walk() {
     pointsRef.current = [];
     setPoints([]);
     setSummary(null);
+    setRestored(false);
     maxSpeedRef.current = 0;
     startedAtRef.current = Date.now();
     pausedMsRef.current = 0;
     setStatus("running");
+    statusRef.current = "running";
+    persistSession();
     requestWakeLock();
     lastSpokenIdxRef.current = -1;
     const r = chosenRouteRef.current;
@@ -377,6 +462,8 @@ export default function Walk() {
     if (status !== "running") return;
     pausedAtRef.current = Date.now();
     setStatus("paused");
+    statusRef.current = "paused";
+    persistSession();
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -387,6 +474,9 @@ export default function Walk() {
     if (status !== "paused") return;
     pausedMsRef.current += Date.now() - pausedAtRef.current;
     setStatus("running");
+    statusRef.current = "running";
+    setRestored(false);
+    persistSession();
     requestWakeLock();
     const id = navigator.geolocation.watchPosition(
       (p) => {
@@ -421,6 +511,7 @@ export default function Walk() {
   }
 
   async function finish() {
+    statusRef.current = "finished";
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -441,13 +532,18 @@ export default function Walk() {
       maxSpeedKmh: maxSpeedRef.current,
       calories: estimateCalories(dur, weightKg),
       points: pointsRef.current,
+      routeId: chosenRouteRef.current?.id,
+      routeName: chosenRouteRef.current?.name,
     };
     await saveWalk(walk);
+    clearWalkSession();
     setSummary({ distanceM: dist, durationSec: dur, avgSpeedKmh: walk.avgSpeedKmh, maxSpeedKmh: walk.maxSpeedKmh, calories: walk.calories });
     setStatus("finished");
   }
 
   function reset() {
+    statusRef.current = "idle";
+    clearWalkSession();
     setStatus("idle");
     setPoints([]);
     pointsRef.current = [];
@@ -486,8 +582,13 @@ export default function Walk() {
           <input type="checkbox" checked={autoPause} onChange={(e) => setAutoPause(e.target.checked)} /> Auto-pausa si te detienes
         </label>
         {error && <p style={{ color: "#dc2626", fontSize: "0.85rem" }}>GPS: {error}</p>}
+        {restored && status === "paused" && (
+          <p style={{ color: "#2e7d5b", fontSize: "0.85rem", fontWeight: 600 }}>
+            Caminata recuperada. Pulsa REANUDAR para continuar donde lo dejaste.
+          </p>
+        )}
         <p style={{ fontSize: "0.8rem", color: "#6b7280" }}>
-          El seguimiento puede interrumpirse si Android suspende el navegador. Mantén la pantalla activa.
+          Si sales de esta pantalla, la caminata se pausa y queda guardada: podrás continuar desde el aviso de la parte inferior.
         </p>
       </div>
 

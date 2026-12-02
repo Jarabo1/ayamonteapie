@@ -1,8 +1,9 @@
 import type { Route } from "../types";
+import { routeElevations } from "./elevations";
 
 export const START_POINT: [number, number] = [37.2169243, -7.3973623];
 
-export const routes: Route[] = [
+const baseRoutes: Route[] = [
   {
     id: "r1",
     name: "Centro de Ayamonte y Parque Prudencio Navarro",
@@ -406,3 +407,9 @@ export const routes: Route[] = [
     verified: true,
   },
 ];
+
+export const routes: Route[] = baseRoutes.map((route) => {
+  const gain = routeElevations[route.id];
+  if (gain === undefined) return route;
+  return { ...route, elevationGainM: gain, elevationVerified: true };
+});

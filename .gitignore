@@ -13,6 +13,10 @@ dist-ssr
 .firebase/
 *.local
 
+# Caché temporal del script de desniveles
+scripts/.elevations-cache.json
+scripts/.routes.tmp.ts
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

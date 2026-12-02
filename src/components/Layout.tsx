@@ -1,5 +1,8 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { readWalkSession, walkSessionDistanceM, WALK_SESSION_EVENT } from "../utils/walkSession";
+import type { StoredWalkSession } from "../utils/walkSession";
+import { formatDistance } from "../utils/geo";
 
 const tabs = [
   { to: "/", label: "Inicio", icon: "🏠" },
@@ -15,6 +18,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState<boolean>(localStorage.getItem("theme") === "dark");
   const [large, setLarge] = useState<boolean>(localStorage.getItem("largeText") === "1");
   const [hc, setHc] = useState<boolean>(localStorage.getItem("highContrast") === "1");
+  const location = useLocation();
+  const [activeWalk, setActiveWalk] = useState<StoredWalkSession | null>(() => readWalkSession());
+  useEffect(() => {
+    const update = () => setActiveWalk(readWalkSession());
+    window.addEventListener(WALK_SESSION_EVENT, update);
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener(WALK_SESSION_EVENT, update);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
   useEffect(() => {
     document.body.classList.toggle("dark", dark);
     localStorage.setItem("theme", dark ? "dark" : "light");
@@ -38,6 +54,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </div>
       </header>
       <main className="content">{children ?? <Outlet />}</main>
+      {activeWalk && location.pathname !== "/caminar" && (
+        <NavLink to="/caminar" className="walk-banner" aria-label="Volver a la caminata sin terminar">
+          <span>🚶 Caminata sin terminar</span>
+          <span>{formatDistance(walkSessionDistanceM(activeWalk))} · Volver →</span>
+        </NavLink>
+      )}
       <nav className="bottomnav">
         {tabs.map((t) => (
           <NavLink key={t.to} to={t.to} className={({ isActive }) => "navitem" + (isActive ? " active" : "")} end={t.to === "/"}>

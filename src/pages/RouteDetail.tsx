@@ -160,6 +160,11 @@ export default function RouteDetail() {
           <div className="stat"><div className="val">{route.elevationVerified ? route.elevationGainM + " m" : "Pendiente"}</div><div className="lbl">Desnivel</div></div>
           <div className="stat"><div className="val">{route.terrain}</div><div className="lbl">Terreno</div></div>
         </div>
+        {route.elevationVerified && (
+          <div style={{ fontSize: "0.75rem", color: "#6b7280", marginTop: 4 }}>
+            Desnivel estimado con Open-Meteo a partir de la geometría de la ruta.
+          </div>
+        )}
         {pos && (approxInDist > 0 || approxOutDist > 0) && !route.isCustom && <div className="pending">⚠ Ruta circular: incluye tramos de aproximación desde/hasta tu ubicación (OSRM).</div>}
         {pos && userStreet && <div style={{ fontSize: "0.8rem", color: "#2e7d5b", marginTop: 4 }}>Tu ubicación actual: {userStreet}</div>}
         <div className="row" style={{ marginTop: 8 }}>
