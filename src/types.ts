@@ -58,3 +58,13 @@ export interface Walk {
 export interface Settings {
   weightKg: number;
 }
+
+export interface EmergencyContact {
+  name: string;
+  phone: string;
+}
+
+export interface SafetySettings {
+  offRouteAlert: boolean;
+  offRouteAlertM: number;
+}

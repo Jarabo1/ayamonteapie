@@ -1,5 +1,5 @@
 import { openDB } from "idb";
-import type { Walk, Route } from "../types";
+import type { Walk, Route, EmergencyContact, SafetySettings } from "../types";
 
 const DB_NAME = "ayamonte-a-pie";
 const DB_VERSION = 2;
@@ -76,6 +76,35 @@ export async function toggleFavorite(id: string): Promise<string[]> {
   const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
   await d.put("kv", next, "favorites");
   return next;
+}
+
+export async function getEmergencyContact(): Promise<EmergencyContact | null> {
+  const d = await db();
+  const v = await d.get("kv", "emergencyContact");
+  if (!v || (!v.name && !v.phone)) return null;
+  return v as EmergencyContact;
+}
+
+export async function setEmergencyContact(contact: EmergencyContact): Promise<void> {
+  const d = await db();
+  if (!contact.name.trim() && !contact.phone.trim()) await d.delete("kv", "emergencyContact");
+  else await d.put("kv", contact, "emergencyContact");
+}
+
+export async function getSafetySettings(): Promise<SafetySettings> {
+  const d = await db();
+  const offRouteAlert = (await d.get("kv", "offRouteAlert")) as boolean | undefined;
+  const offRouteAlertM = (await d.get("kv", "offRouteAlertM")) as number | undefined;
+  return {
+    offRouteAlert: offRouteAlert ?? true,
+    offRouteAlertM: offRouteAlertM ?? 50,
+  };
+}
+
+export async function setSafetySettings(settings: SafetySettings): Promise<void> {
+  const d = await db();
+  await d.put("kv", settings.offRouteAlert, "offRouteAlert");
+  await d.put("kv", settings.offRouteAlertM, "offRouteAlertM");
 }
 
 export async function saveCustomRoute(route: Route): Promise<void> {

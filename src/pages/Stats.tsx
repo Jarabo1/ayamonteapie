@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { getAllWalks, getKV, setKV } from "../utils/storage";
+import { getAllWalks, getKV, setKV, getEmergencyContact, setEmergencyContact, getSafetySettings, setSafetySettings } from "../utils/storage";
 import { formatDuration, formatSpeed } from "../utils/geo";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
-import type { Walk } from "../types";
+import type { Walk, SafetySettings } from "../types";
 
 function dayKey(ts: number): string {
   const d = new Date(ts);
@@ -67,7 +67,30 @@ export default function Stats() {
   const [walks, setWalks] = useState<Walk[]>([]);
   const [weight, setWeight] = useState<number>(70);
   const [goalKm, setGoalKm] = useState<number>(10);
-  useEffect(() => { getAllWalks().then(setWalks); getKV<number>("weightKg").then((w) => { if (w) setWeight(w); }); getKV<number>("goalKm").then((g) => { if (g) setGoalKm(g); }); }, []);
+  const [emergencyName, setEmergencyName] = useState<string>("");
+  const [emergencyPhone, setEmergencyPhone] = useState<string>("");
+  const [contactSaved, setContactSaved] = useState<boolean>(false);
+  const [offRouteAlert, setOffRouteAlert] = useState<boolean>(true);
+  const [offRouteAlertM, setOffRouteAlertM] = useState<number>(50);
+  useEffect(() => {
+    getAllWalks().then(setWalks);
+    getKV<number>("weightKg").then((w) => { if (w) setWeight(w); });
+    getKV<number>("goalKm").then((g) => { if (g) setGoalKm(g); });
+    getEmergencyContact().then((c) => { if (c) { setEmergencyName(c.name); setEmergencyPhone(c.phone); } });
+    getSafetySettings().then((s) => { setOffRouteAlert(s.offRouteAlert); setOffRouteAlertM(s.offRouteAlertM); });
+  }, []);
+
+  async function saveEmergencyContact() {
+    await setEmergencyContact({ name: emergencyName.trim(), phone: emergencyPhone.trim() });
+    setContactSaved(true);
+  }
+
+  async function updateSafety(next: Partial<SafetySettings>) {
+    const s: SafetySettings = { offRouteAlert, offRouteAlertM, ...next };
+    setOffRouteAlert(s.offRouteAlert);
+    setOffRouteAlertM(s.offRouteAlertM);
+    await setSafetySettings(s);
+  }
 
   const totalKm = walks.reduce((s, w) => s + w.distanceM, 0) / 1000;
   const totalSec = walks.reduce((s, w) => s + w.durationSec, 0);
@@ -140,6 +163,52 @@ export default function Stats() {
           {walks.length === 0 && <li>Aún sin logros: ¡sal a caminar!</li>}
         </ul>
       </div>
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Seguridad</h3>
+        <p style={{ fontSize: "0.85rem", color: "#6b7280", marginTop: 0 }}>
+          El contacto se usará en el botón SOS durante la caminata.
+        </p>
+        <label>Nombre del contacto de emergencia</label>
+        <input
+          value={emergencyName}
+          placeholder="Ej. María"
+          onChange={(e) => { setEmergencyName(e.target.value); setContactSaved(false); }}
+        />
+        <label style={{ marginTop: 8 }}>Teléfono</label>
+        <input
+          type="tel"
+          value={emergencyPhone}
+          placeholder="Ej. +34 600 000 000"
+          onChange={(e) => { setEmergencyPhone(e.target.value); setContactSaved(false); }}
+        />
+        <div className="row" style={{ marginTop: 8, alignItems: "center" }}>
+          <button className="btn btn-primary" style={{ width: "auto" }} onClick={saveEmergencyContact}>
+            Guardar contacto
+          </button>
+          {contactSaved && <span style={{ color: "#2e7d5b", fontSize: "0.85rem" }}>Guardado ✓</span>}
+        </div>
+        <hr style={{ margin: "14px 0", border: 0, borderTop: "1px solid #e5e7eb" }} />
+        <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={offRouteAlert}
+            onChange={(e) => updateSafety({ offRouteAlert: e.target.checked })}
+          />
+          Avisar si me alejo de la ruta
+        </label>
+        <label style={{ marginTop: 8 }}>Distancia de aviso</label>
+        <select
+          value={offRouteAlertM}
+          disabled={!offRouteAlert}
+          onChange={(e) => updateSafety({ offRouteAlertM: Number(e.target.value) })}
+        >
+          <option value={30}>30 m</option>
+          <option value={50}>50 m</option>
+          <option value={100}>100 m</option>
+          <option value={150}>150 m</option>
+        </select>
+      </div>
+
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Ajustes</h3>
         <label>Peso (kg) para calorías</label>

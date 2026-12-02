@@ -3,9 +3,9 @@ import { useNavigate } from "react-router-dom";
 import MapView from "../components/MapView";
 import { START_POINT } from "../data/routes";
 import { haversineM, formatDistance, formatDuration, formatSpeed, estimateCalories } from "../utils/geo";
-import { saveWalk, getAllCustomRoutes, getChosenRouteId, getKV } from "../utils/storage";
+import { saveWalk, getAllCustomRoutes, getChosenRouteId, getKV, getEmergencyContact, getSafetySettings } from "../utils/storage";
 import { routes as staticRoutes } from "../data/routes";
-import type { TrackPoint, LatLng, Route, GuidanceStep } from "../types";
+import type { TrackPoint, LatLng, Route, GuidanceStep, EmergencyContact } from "../types";
 
 const MAX_ACCURACY = 30; // meters
 const MAX_JUMP_SPEED_KMH = 15;
@@ -23,16 +23,48 @@ export default function Walk() {
   const [weightKg, setWeightKg] = useState<number>(70);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
   const [autoPause, setAutoPause] = useState<boolean>(true);
+  const [emergencyContact, setEmergencyContact] = useState<EmergencyContact | null>(null);
+  const [offRouteAlert, setOffRouteAlert] = useState<boolean>(true);
+  const [offRouteAlertM, setOffRouteAlertM] = useState<number>(50);
+  const [offRouteM, setOffRouteM] = useState<number | null>(null);
+  const [sosOpen, setSosOpen] = useState<boolean>(false);
   useEffect(() => { autoPauseRef.current = autoPause; }, [autoPause]);
 
-  async function sos() {
-    const p = pos || (pointsRef.current.length ? [pointsRef.current[pointsRef.current.length - 1].lat, pointsRef.current[pointsRef.current.length - 1].lng] as LatLng : null);
+  function currentPosition(): LatLng | null {
+    if (pos) return pos;
+    const pts = pointsRef.current;
+    if (pts.length) return [pts[pts.length - 1].lat, pts[pts.length - 1].lng];
+    return null;
+  }
+
+  function sosText(p: LatLng | null): string {
+    const who = emergencyContact?.name ? `Soy ${emergencyContact.name}. ` : "";
     const url = p ? `https://maps.google.com/?q=${p[0]},${p[1]}` : "";
-    const text = p ? `Necesito ayuda. Mi ubicación: ${url}` : "Necesito ayuda.";
+    return p ? `${who}Necesito ayuda. Mi ubicación: ${url}` : `${who}Necesito ayuda.`;
+  }
+
+  async function shareLocation() {
+    const p = currentPosition();
+    const text = sosText(p);
     if (navigator.share) {
       try { await navigator.share({ title: "SOS Ayamonte a Pie", text }); return; } catch {}
     }
+    const url = p ? `https://maps.google.com/?q=${p[0]},${p[1]}` : "";
     if (url) window.open(url, "_blank");
+  }
+
+  function callNumber(phone: string) {
+    const clean = phone.replace(/[^\d+]/g, "");
+    if (clean) window.location.href = `tel:${clean}`;
+  }
+
+  function sendSms() {
+    if (!emergencyContact?.phone) return;
+    const phone = emergencyContact.phone.replace(/[^\d+]/g, "");
+    if (!phone) return;
+    const body = encodeURIComponent(sosText(currentPosition()));
+    const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? "&" : "?";
+    window.location.href = `sms:${phone}${sep}body=${body}`;
   }
 
   useEffect(() => { chosenRouteRef.current = chosenRoute; }, [chosenRoute]);
@@ -110,26 +142,42 @@ export default function Walk() {
     const geom = r.geometry;
     const { idx: best, distM: bestD } = nearestOnPath(pos, geom);
 
-    if (bestD > 40 && !recalcRef.current) {
-      recalcRef.current = true;
-      const end = geom[geom.length - 1];
-      import("../utils/geo").then(({ fetchFootRoute }) => {
-        fetchFootRoute([pos, end]).then((rr) => {
-          if (chosenRouteRef.current) {
-            chosenRouteRef.current = {
-              ...chosenRouteRef.current,
-              geometry: rr.geometry,
-              guidance: rr.steps.length ? rr.steps : chosenRouteRef.current.guidance,
-              indications: rr.streets.length ? rr.streets : chosenRouteRef.current.indications,
-            };
-            setChosenRoute(chosenRouteRef.current);
-            lastSpokenIdxRef.current = -1;
-            lastSpokenAtRef.current = Date.now();
-            speak("Te has desviado. Recalculando ruta.");
-          }
-        }).catch(() => {}).finally(() => { recalcRef.current = false; });
-      });
+    const threshold = offRouteAlertRef.current ? Math.max(40, offRouteAlertMRef.current) : 40;
+    if (bestD > threshold) {
+      if (offRouteAlertRef.current) {
+        setOffRouteM(bestD);
+        if (!offRouteWarnedRef.current) {
+          offRouteWarnedRef.current = true;
+          const meters = Math.round(bestD / 10) * 10;
+          lastSpokenAtRef.current = Date.now();
+          speak(`Atención: te has alejado ${meters} metros de la ruta. Recalculando ruta.`);
+        }
+      }
+      if (!recalcRef.current) {
+        recalcRef.current = true;
+        const end = geom[geom.length - 1];
+        import("../utils/geo").then(({ fetchFootRoute }) => {
+          fetchFootRoute([pos, end]).then((rr) => {
+            if (chosenRouteRef.current) {
+              chosenRouteRef.current = {
+                ...chosenRouteRef.current,
+                geometry: rr.geometry,
+                guidance: rr.steps.length ? rr.steps : chosenRouteRef.current.guidance,
+                indications: rr.streets.length ? rr.streets : chosenRouteRef.current.indications,
+              };
+              setChosenRoute(chosenRouteRef.current);
+              lastSpokenIdxRef.current = -1;
+              lastSpokenAtRef.current = Date.now();
+              if (!offRouteAlertRef.current) speak("Te has desviado. Recalculando ruta.");
+            }
+          }).catch(() => {}).finally(() => { recalcRef.current = false; });
+        });
+      }
       return;
+    }
+    if (bestD < threshold - 15) {
+      offRouteWarnedRef.current = false;
+      setOffRouteM(null);
     }
 
     const guidance = buildGuidance(r, geom);
@@ -191,6 +239,12 @@ export default function Walk() {
       }
       const w = await getKV<number>("weightKg");
       if (w) setWeightKg(w);
+      setEmergencyContact(await getEmergencyContact());
+      const safety = await getSafetySettings();
+      setOffRouteAlert(safety.offRouteAlert);
+      setOffRouteAlertM(safety.offRouteAlertM);
+      offRouteAlertRef.current = safety.offRouteAlert;
+      offRouteAlertMRef.current = safety.offRouteAlertM;
     })();
   }, []);
   const pausedAtRef = useRef<number>(0);
@@ -206,6 +260,12 @@ export default function Walk() {
   const recalcRef = useRef<boolean>(false);
   const chosenRouteRef = useRef<Route | null>(null);
   const currentInstructionRef = useRef<string>("");
+  const offRouteAlertRef = useRef<boolean>(true);
+  const offRouteAlertMRef = useRef<number>(50);
+  const offRouteWarnedRef = useRef<boolean>(false);
+
+  useEffect(() => { offRouteAlertRef.current = offRouteAlert; }, [offRouteAlert]);
+  useEffect(() => { offRouteAlertMRef.current = offRouteAlertM; }, [offRouteAlertM]);
 
   useEffect(() => {
     let iv: any = null;
@@ -403,6 +463,7 @@ export default function Walk() {
   const displayMax = summary ? summary.maxSpeedKmh : maxSpeedRef.current;
   const center: LatLng = pos || START_POINT;
   const walked: LatLng[] = points.map((p) => [p.lat, p.lng]);
+  const hasLocation = !!pos || points.length > 0;
 
   return (
     <div>
@@ -411,6 +472,11 @@ export default function Walk() {
         {chosenRoute && (
           <p style={{ fontSize: "0.85rem", color: "#2e7d5b", margin: "4px 0" }}>
             Ruta elegida: <strong>{chosenRoute.name}</strong> — guía por voz activa.
+          </p>
+        )}
+        {emergencyContact?.phone && (
+          <p style={{ fontSize: "0.85rem", color: "#374151", margin: "4px 0" }}>
+            Contacto de emergencia: <strong>{emergencyContact.name || emergencyContact.phone}</strong>
           </p>
         )}
         <label style={{ fontSize: "0.85rem" }}>
@@ -433,6 +499,15 @@ export default function Walk() {
         <div className="walk-stat"><div className="v">{formatSpeed(displayAvg)}</div><div className="l">Vel. media</div></div>
         <div className="walk-stat"><div className="v">{formatSpeed(displayMax)}</div><div className="l">Vel. máx</div></div>
       </div>
+
+      {chosenRoute && offRouteM !== null && (status === "running" || status === "paused") && (
+        <div className="card" style={{ borderLeft: "4px solid #dc2626", background: "#fef2f2" }}>
+          <strong>⚠️ Te has alejado de la ruta</strong>
+          <div style={{ fontSize: "0.85rem", color: "#7f1d1d", marginTop: 4 }}>
+            Estás a {Math.round(offRouteM)} m del recorrido. Recalculando…
+          </div>
+        </div>
+      )}
 
       {chosenRoute && instruction && (status === "running" || status === "paused") && (
         <div className="card" style={{ borderLeft: "4px solid #2e7d5b" }}>
@@ -480,9 +555,82 @@ export default function Walk() {
           Puntos registrados: {points.length} · Calorías est.: {estimateCalories(elapsedSec, weightKg)} (aprox.)
         </p>
         <div style={{ marginTop: 8 }}>
-          <button className="btn btn-danger" onClick={sos}>� SOS / Compartir ubicación</button>
+          <button className="btn btn-danger" onClick={() => setSosOpen(true)}>🆘 SOS / Compartir ubicación</button>
         </div>
       </div>
+
+      {(status === "running" || status === "paused") && (
+        <button
+          className="btn btn-danger"
+          aria-label="Abrir menú SOS"
+          onClick={() => setSosOpen(true)}
+          style={{
+            position: "fixed",
+            right: 16,
+            bottom: 84,
+            zIndex: 1200,
+            width: "auto",
+            borderRadius: 999,
+            padding: "12px 18px",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.3)",
+            fontSize: "1rem",
+          }}
+        >
+          🆘 SOS
+        </button>
+      )}
+
+      {sosOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ayuda de emergencia"
+          onClick={() => setSosOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.55)",
+            zIndex: 2000,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            className="card"
+            style={{ maxWidth: 420, width: "100%", margin: 0 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ marginTop: 0 }}>🆘 Ayuda</h3>
+            <p style={{ fontSize: "0.85rem", color: "#6b7280", marginTop: 0 }}>
+              {hasLocation ? "Tu ubicación está lista para compartir." : "Aún no hay ubicación GPS disponible."}
+            </p>
+            <div style={{ display: "grid", gap: 8 }}>
+              <button className="btn btn-danger" onClick={() => callNumber("112")}>📞 Llamar al 112</button>
+              {emergencyContact?.phone ? (
+                <>
+                  <button className="btn btn-primary" onClick={() => callNumber(emergencyContact.phone)}>
+                    📞 Llamar a {emergencyContact.name || "contacto"}
+                  </button>
+                  <button className="btn btn-secondary" onClick={sendSms}>
+                    💬 Enviar SMS con ubicación
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => { setSosOpen(false); navigate("/estadisticas"); }}
+                >
+                  ⚙️ Configurar contacto de emergencia
+                </button>
+              )}
+              <button className="btn btn-secondary" onClick={shareLocation}>📍 Compartir ubicación</button>
+              <button className="btn btn-secondary" onClick={() => setSosOpen(false)}>Cerrar</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
