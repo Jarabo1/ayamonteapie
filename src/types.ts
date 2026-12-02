@@ -4,6 +4,11 @@ export type Difficulty = "Fácil" | "Moderada" | "Difícil";
 
 export type Terrain = string;
 
+export interface GuidanceStep {
+  name: string;
+  point: LatLng;
+}
+
 export interface Route {
   id: string;
   name: string;
@@ -20,6 +25,7 @@ export interface Route {
   waypoints: LatLng[];
   // geometry filled after routing
   geometry?: LatLng[];
+  guidance?: GuidanceStep[];
   indications: string[];
   photos: string[]; // urls
   verified: boolean;

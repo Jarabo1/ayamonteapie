@@ -4,7 +4,7 @@ import MapView from "../components/MapView";
 import { useUserLocation } from "../hooks/useUserLocation";
 import { saveCustomRoute } from "../utils/storage";
 import { haversineM, fetchFootRoute } from "../utils/geo";
-import type { Route, LatLng, Difficulty } from "../types";
+import type { Route, LatLng, Difficulty, GuidanceStep } from "../types";
 
 function offsetKm(origin: LatLng, km: number, angleRad: number): LatLng {
   const R = 6371;
@@ -34,6 +34,7 @@ export default function CreateRoute() {
   const [geometry, setGeometry] = useState<LatLng[]>([]);
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
   const [streets, setStreets] = useState<string[]>([]);
+  const [guidance, setGuidance] = useState<GuidanceStep[]>([]);
   const [calculating, setCalculating] = useState(false);
   const [error, setError] = useState("");
   const [startStreet, setStartStreet] = useState("");
@@ -50,6 +51,7 @@ export default function CreateRoute() {
     setGeometry([]);
     setDistanceKm(null);
     setStreets([]);
+    setGuidance([]);
   }
 
   function clear() {
@@ -57,6 +59,7 @@ export default function CreateRoute() {
     setGeometry([]);
     setDistanceKm(null);
     setStreets([]);
+    setGuidance([]);
   }
 
   const NEIGHBORHOODS: { name: string; coord: LatLng }[] = [
@@ -73,7 +76,7 @@ export default function CreateRoute() {
   async function generateCore(origin: LatLng, difficulty: Difficulty, target: number, label: string) {
     setGenerating(true);
     setError("");
-    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[] } | null = null;
+    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[]; guidance: GuidanceStep[] } | null = null;
     for (let attempt = 0; attempt < 15; attempt++) {
       const radius = (target / (2 * Math.PI)) * (0.45 + Math.random() * 0.35);
       const n = 4 + Math.floor(Math.random() * 3);
@@ -88,7 +91,7 @@ export default function CreateRoute() {
         const r = await fetchFootRoute(wps);
         const dist = r.distanceM / 1000;
         if (!best || Math.abs(dist - target) < Math.abs(best.distance - target)) {
-          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets };
+          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets, guidance: r.steps };
         }
         if (Math.abs(dist - target) < target * 0.15) break;
       } catch {
@@ -106,13 +109,14 @@ export default function CreateRoute() {
       wps.push(origin);
       let d = 0;
       for (let i = 1; i < wps.length; i++) d += haversineM(wps[i - 1], wps[i]);
-      best = { points: wps, geometry: wps, distance: d / 1000, streets: [] };
+      best = { points: wps, geometry: wps, distance: d / 1000, streets: [], guidance: [] };
       setError("No se pudo generar por calles; ruta aproximada en línea recta.");
     }
     setPoints(best.points);
     setGeometry(best.geometry);
     setDistanceKm(best.distance);
     setStreets(best.streets);
+    setGuidance(best.guidance);
     setName(`Ruta ${label} ${best.distance.toFixed(1)} km`);
     setDescription(`Ruta generada ${label.toLowerCase()} (${difficulty}).`);
   }
@@ -154,7 +158,7 @@ export default function CreateRoute() {
     const e = await geocodeStreet(endStreet);
     if (!s || !e) { setGenerating(false); setError("No se pudieron localizar las calles."); return; }
     // generar varias rutas con desvíos para alargar el recorrido
-    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[] } | null = null;
+    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[]; guidance: GuidanceStep[] } | null = null;
     for (let attempt = 0; attempt < 6; attempt++) {
       const mid1 = offsetKm(s, (haversineM(s, e) / 1000) * 0.5, Math.random() * 2 * Math.PI);
       const mid2 = offsetKm(e, (haversineM(s, e) / 1000) * 0.3, Math.random() * 2 * Math.PI);
@@ -163,7 +167,7 @@ export default function CreateRoute() {
         const r = await fetchFootRoute(wps);
         const dist = r.distanceM / 1000;
         if (!best || dist > best.distance) {
-          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets };
+          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets, guidance: r.steps };
         }
       } catch {}
       await new Promise((r) => setTimeout(r, 300));
@@ -173,7 +177,7 @@ export default function CreateRoute() {
       // fallback directo
       try {
         const r = await fetchFootRoute([s, e]);
-        best = { points: [s, e], geometry: r.geometry, distance: r.distanceM / 1000, streets: r.streets };
+        best = { points: [s, e], geometry: r.geometry, distance: r.distanceM / 1000, streets: r.streets, guidance: r.steps };
       } catch {
         setError("No se pudo generar la ruta.");
         return;
@@ -183,6 +187,7 @@ export default function CreateRoute() {
     setGeometry(best.geometry);
     setDistanceKm(best.distance);
     setStreets(best.streets);
+    setGuidance(best.guidance);
     setDifficulty("Moderada");
     setTargetKm(Number(best.distance.toFixed(1)));
     setName(`Ruta ${startStreet} → ${endStreet} (${best.distance.toFixed(1)} km)`);
@@ -200,6 +205,7 @@ export default function CreateRoute() {
       setGeometry(r.geometry);
       setDistanceKm(r.distanceM / 1000);
       setStreets(r.streets);
+      setGuidance(r.steps);
     } catch {
       // fallback haversine
       const wps = points[0][0] === points[points.length-1][0] && points[0][1] === points[points.length-1][1]
@@ -209,6 +215,7 @@ export default function CreateRoute() {
       setGeometry(wps);
       setDistanceKm(d / 1000);
       setStreets([]);
+      setGuidance([]);
       setError("No se pudo calcular la ruta por calles; se usa distancia en línea recta (pendiente de verificar).");
     } finally {
       setCalculating(false);
@@ -238,6 +245,7 @@ export default function CreateRoute() {
         }
         return g;
       })(),
+      guidance: guidance.length ? guidance : undefined,
       indications: streets.length ? streets : (points.length > 1 ? points.map((_, i) => `Punto ${i + 1}`) : []),
       photos: [],
       verified: false,

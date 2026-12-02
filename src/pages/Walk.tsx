@@ -5,7 +5,7 @@ import { START_POINT } from "../data/routes";
 import { haversineM, formatDistance, formatDuration, formatSpeed, estimateCalories } from "../utils/geo";
 import { saveWalk, getAllCustomRoutes, getChosenRouteId, getKV } from "../utils/storage";
 import { routes as staticRoutes } from "../data/routes";
-import type { TrackPoint, LatLng, Route } from "../types";
+import type { TrackPoint, LatLng, Route, GuidanceStep } from "../types";
 
 const MAX_ACCURACY = 30; // meters
 const MAX_JUMP_SPEED_KMH = 15;
@@ -19,6 +19,7 @@ export default function Walk() {
   const [tick, setTick] = useState(0);
   const [summary, setSummary] = useState<{ distanceM: number; durationSec: number; avgSpeedKmh: number; maxSpeedKmh: number; calories: number } | null>(null);
   const [chosenRoute, setChosenRoute] = useState<Route | null>(null);
+  const [instruction, setInstruction] = useState<string>("");
   const [weightKg, setWeightKg] = useState<number>(70);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(true);
   const [autoPause, setAutoPause] = useState<boolean>(true);
@@ -84,39 +85,95 @@ export default function Walk() {
     return "recto";
   }
 
-  function guide(pos: LatLng) {
-    const r = chosenRouteRef.current;
-    if (!r || !r.geometry || r.geometry.length < 2 || !r.indications || !r.indications.length) return;
-    const geom = r.geometry as LatLng[];
-    let best = 0;
-    let bestD = Infinity;
+  function nearestOnPath(pos: LatLng, geom: LatLng[]): { idx: number; distM: number } {
+    let idx = 0;
+    let distM = Infinity;
     for (let i = 0; i < geom.length; i++) {
       const d = haversineM(pos, geom[i]);
-      if (d < bestD) { bestD = d; best = i; }
+      if (d < distM) { distM = d; idx = i; }
     }
+    return { idx, distM };
+  }
+
+  function buildGuidance(r: Route, geom: LatLng[]): GuidanceStep[] {
+    if (r.guidance && r.guidance.length) return r.guidance;
+    if (!r.indications || !r.indications.length) return [];
+    return r.indications.map((name, i) => ({
+      name,
+      point: geom[Math.min(geom.length - 1, Math.round((i / r.indications.length) * (geom.length - 1)))],
+    }));
+  }
+
+  function guide(pos: LatLng) {
+    const r = chosenRouteRef.current;
+    if (!r || !r.geometry || r.geometry.length < 2) return;
+    const geom = r.geometry;
+    const { idx: best, distM: bestD } = nearestOnPath(pos, geom);
+
     if (bestD > 40 && !recalcRef.current) {
       recalcRef.current = true;
       const end = geom[geom.length - 1];
       import("../utils/geo").then(({ fetchFootRoute }) => {
         fetchFootRoute([pos, end]).then((rr) => {
           if (chosenRouteRef.current) {
-            chosenRouteRef.current = { ...chosenRouteRef.current, geometry: rr.geometry, indications: rr.streets.length ? rr.streets : chosenRouteRef.current.indications };
+            chosenRouteRef.current = {
+              ...chosenRouteRef.current,
+              geometry: rr.geometry,
+              guidance: rr.steps.length ? rr.steps : chosenRouteRef.current.guidance,
+              indications: rr.streets.length ? rr.streets : chosenRouteRef.current.indications,
+            };
             setChosenRoute(chosenRouteRef.current);
             lastSpokenIdxRef.current = -1;
+            lastSpokenAtRef.current = Date.now();
             speak("Te has desviado. Recalculando ruta.");
           }
         }).catch(() => {}).finally(() => { recalcRef.current = false; });
       });
       return;
     }
-    const progress = best / (geom.length - 1);
-    const idx = Math.min(r.indications.length - 1, Math.floor(progress * r.indications.length));
-    if (idx > lastSpokenIdxRef.current) {
-      lastSpokenIdxRef.current = idx;
-      const dir = turnDir(geom, best);
-      const street = r.indications[idx];
-      const dirText = dir === "recto" ? "" : ` a la ${dir}`;
-      speak(`Toma la próxima${dirText}: ${street}.`);
+
+    const guidance = buildGuidance(r, geom);
+    if (!guidance.length) return;
+
+    // Posición de cada calle a lo largo del recorrido, para avisar antes de llegar.
+    const cum: number[] = new Array(geom.length).fill(0);
+    for (let k = 1; k < geom.length; k++) cum[k] = cum[k - 1] + haversineM(geom[k - 1], geom[k]);
+    const currentAlong = cum[best];
+
+    let nextIdx = -1;
+    let nextAlong = 0;
+    let nextPointIdx = best;
+    for (let i = 0; i < guidance.length; i++) {
+      const p = nearestOnPath(guidance[i].point, geom).idx;
+      if (p < best) continue;
+      nextIdx = i;
+      nextPointIdx = p;
+      nextAlong = cum[p];
+      break;
+    }
+    if (nextIdx === -1) {
+      setInstruction(`Has llegado al final de la ruta: ${r.name}.`);
+      return;
+    }
+
+    const aheadM = nextAlong - currentAlong;
+    const step = guidance[nextIdx];
+    const dir = turnDir(geom, nextPointIdx);
+    const dirWord = dir === "izquierda" ? "gira a la izquierda" : dir === "derecha" ? "gira a la derecha" : "continúa recto";
+    const meters = Math.max(0, Math.round(aheadM / 10) * 10);
+    const text = meters >= 20
+      ? `En ${meters} metros, ${dirWord} hacia ${step.name}.`
+      : `Ahora ${dirWord} hacia ${step.name}.`;
+
+    setInstruction(text);
+    currentInstructionRef.current = text;
+
+    // Avisar con antelación (unos 60 m), sin repetir la misma calle ni solapar avisos.
+    const now = Date.now();
+    if (aheadM <= 60 && nextIdx > lastSpokenIdxRef.current && now - lastSpokenAtRef.current > 6000) {
+      lastSpokenIdxRef.current = nextIdx;
+      lastSpokenAtRef.current = now;
+      speak(text);
     }
   }
 
@@ -143,10 +200,12 @@ export default function Walk() {
   const wakeLockRef = useRef<any>(null);
   const maxSpeedRef = useRef<number>(0);
   const lastSpokenIdxRef = useRef<number>(-1);
+  const lastSpokenAtRef = useRef<number>(0);
   const lastMoveRef = useRef<number>(0);
   const autoPauseRef = useRef<boolean>(true);
   const recalcRef = useRef<boolean>(false);
   const chosenRouteRef = useRef<Route | null>(null);
+  const currentInstructionRef = useRef<string>("");
 
   useEffect(() => {
     let iv: any = null;
@@ -204,8 +263,10 @@ export default function Walk() {
     lastSpokenIdxRef.current = -1;
     const r = chosenRouteRef.current;
     if (r) {
-      const first = r.indications && r.indications.length ? r.indications[0] : "el punto de salida";
+      const first = r.guidance?.length ? r.guidance[0].name : r.indications?.length ? r.indications[0] : "el punto de salida";
       speak(`Iniciando caminata por la ruta ${r.name}. Dirígete hacia ${first}.`);
+      currentInstructionRef.current = `Dirígete hacia ${first}.`;
+      setInstruction(currentInstructionRef.current);
       lastSpokenIdxRef.current = 0;
     } else {
       speak("Caminata libre iniciada.");
@@ -332,6 +393,8 @@ export default function Walk() {
     pointsRef.current = [];
     setSummary(null);
     setError("");
+    setInstruction("");
+    currentInstructionRef.current = "";
   }
 
   const displayDistance = summary ? summary.distanceM : distanceM;
@@ -370,6 +433,21 @@ export default function Walk() {
         <div className="walk-stat"><div className="v">{formatSpeed(displayAvg)}</div><div className="l">Vel. media</div></div>
         <div className="walk-stat"><div className="v">{formatSpeed(displayMax)}</div><div className="l">Vel. máx</div></div>
       </div>
+
+      {chosenRoute && instruction && (status === "running" || status === "paused") && (
+        <div className="card" style={{ borderLeft: "4px solid #2e7d5b" }}>
+          <div style={{ fontSize: "0.75rem", color: "#6b7280", textTransform: "uppercase", letterSpacing: 1 }}>
+            Próxima indicación
+          </div>
+          <div style={{ fontSize: "1.05rem", fontWeight: 600, margin: "4px 0 8px" }}>{instruction}</div>
+          <button
+            className="btn btn-secondary"
+            onClick={() => speak(currentInstructionRef.current || instruction)}
+          >
+            🔊 Repetir indicación
+          </button>
+        </div>
+      )}
 
       <div className="card">
         {status === "idle" && (

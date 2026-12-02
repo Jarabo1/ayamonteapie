@@ -1,3 +1,5 @@
+import type { GuidanceStep, LatLng } from "../types";
+
 export function haversineM(a: [number, number], b: [number, number]): number {
   const R = 6371000;
   const toRad = (x: number) => (x * Math.PI) / 180;
@@ -47,6 +49,7 @@ export interface FootRouteResult {
   distanceM: number;
   durationSec: number;
   streets: string[];
+  steps: GuidanceStep[];
 }
 
 /** Calcula un recorrido peatonal entre los puntos indicados usando el perfil foot de OSM. */
@@ -59,12 +62,20 @@ export async function fetchFootRoute(waypoints: [number, number][]): Promise<Foo
   const r = json.routes[0];
   const geometry = r.geometry.coordinates.map((c: number[]) => [c[1], c[0]] as [number, number]);
   const streets: string[] = [];
+  const steps: GuidanceStep[] = [];
   for (const leg of r.legs ?? []) {
     for (const step of leg.steps ?? []) {
       const name = (step.name || "").trim();
-      if (name && (streets.length === 0 || streets[streets.length - 1] !== name)) {
+      if (!name) continue;
+      if (streets.length === 0 || streets[streets.length - 1] !== name) {
         streets.push(name);
       }
+      const loc = step.maneuver?.location;
+      if (!loc) continue;
+      const point: LatLng = [loc[1], loc[0]];
+      const last = steps[steps.length - 1];
+      if (last && last.name === name) continue;
+      steps.push({ name, point });
     }
   }
   return {
@@ -72,5 +83,6 @@ export async function fetchFootRoute(waypoints: [number, number][]): Promise<Foo
     distanceM: r.distance,
     durationSec: r.duration,
     streets,
+    steps,
   };
 }

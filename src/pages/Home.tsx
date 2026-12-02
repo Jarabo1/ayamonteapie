@@ -80,7 +80,7 @@ export default function Home() {
               <div style={{ marginTop: 10 }}>
                 <h4 style={{ margin: "4px 0" }}>Calles del recorrido</h4>
                 <ol style={{ margin: 0, paddingLeft: 18, fontSize: "0.85rem" }}>
-                  {chosenRoute.indications.map((ind, i) => <li key={i}>{ind}</li>)}
+                  {Array.from(new Set(chosenRoute.indications)).map((ind, i) => <li key={i}>{ind}</li>)}
                 </ol>
               </div>
             )}
