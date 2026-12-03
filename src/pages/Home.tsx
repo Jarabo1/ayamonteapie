@@ -88,6 +88,9 @@ export default function Home() {
         <h2 style={{ marginTop: 0 }}>Bienvenido a AYAMONTE A PIE</h2>
         <p style={{ color: "#6b7280" }}>Descubre y recorre Ayamonte caminando.</p>
         <Link to="/caminar"><button className="btn btn-primary track-btn">🚶 INICIAR CAMINATA</button></Link>
+        <div style={{ marginTop: 8 }}>
+          <Link to="/crear?modo=caminando"><button className="btn btn-secondary">📍 Grabar una ruta caminando</button></Link>
+        </div>
       </div>
 
       <div className="card">

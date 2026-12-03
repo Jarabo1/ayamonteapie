@@ -2,6 +2,8 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { readWalkSession, walkSessionDistanceM, WALK_SESSION_EVENT } from "../utils/walkSession";
 import type { StoredWalkSession } from "../utils/walkSession";
+import { readRouteDraft, routeDraftDistanceM, ROUTE_DRAFT_EVENT } from "../utils/routeDraft";
+import type { StoredRouteDraft } from "../utils/routeDraft";
 import { formatDistance } from "../utils/geo";
 
 const tabs = [
@@ -20,13 +22,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [hc, setHc] = useState<boolean>(localStorage.getItem("highContrast") === "1");
   const location = useLocation();
   const [activeWalk, setActiveWalk] = useState<StoredWalkSession | null>(() => readWalkSession());
+  const [activeDraft, setActiveDraft] = useState<StoredRouteDraft | null>(() => readRouteDraft());
   useEffect(() => {
-    const update = () => setActiveWalk(readWalkSession());
+    const update = () => {
+      setActiveWalk(readWalkSession());
+      setActiveDraft(readRouteDraft());
+    };
     window.addEventListener(WALK_SESSION_EVENT, update);
+    window.addEventListener(ROUTE_DRAFT_EVENT, update);
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
     return () => {
       window.removeEventListener(WALK_SESSION_EVENT, update);
+      window.removeEventListener(ROUTE_DRAFT_EVENT, update);
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
@@ -58,6 +66,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <NavLink to="/caminar" className="walk-banner" aria-label="Volver a la caminata sin terminar">
           <span>🚶 Caminata sin terminar</span>
           <span>{formatDistance(walkSessionDistanceM(activeWalk))} · Volver →</span>
+        </NavLink>
+      )}
+      {activeDraft && location.pathname !== "/crear" && (
+        <NavLink
+          to="/crear?modo=caminando"
+          className="walk-banner"
+          style={activeWalk ? { bottom: 118 } : undefined}
+          aria-label="Volver a la grabación de ruta sin terminar"
+        >
+          <span>📍 Ruta sin terminar</span>
+          <span>{formatDistance(routeDraftDistanceM(activeDraft))} · Volver →</span>
         </NavLink>
       )}
       <nav className="bottomnav">

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import MapView from "../components/MapView";
+import RouteRecorder, { type RecordedRoute } from "../components/RouteRecorder";
 import { useUserLocation } from "../hooks/useUserLocation";
 import { saveCustomRoute } from "../utils/storage";
 import { haversineM, fetchFootRoute } from "../utils/geo";
 import { fetchElevationGainM } from "../utils/elevation";
 import type { Route, LatLng, Difficulty, GuidanceStep } from "../types";
+
+type Mode = "manual" | "auto" | "random" | "streets" | "walk";
 
 function offsetKm(origin: LatLng, km: number, angleRad: number): LatLng {
   const R = 6371;
@@ -19,10 +22,15 @@ function offsetKm(origin: LatLng, km: number, angleRad: number): LatLng {
 
 export default function CreateRoute() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { pos } = useUserLocation();
   const center = pos || [37.2169243, -7.3973623] as LatLng;
 
-  const [mode, setMode] = useState<"manual" | "auto" | "random" | "streets">("manual");
+  const initialMode: Mode = searchParams.get("modo") === "caminando" ? "walk" : "manual";
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const [recorded, setRecorded] = useState(false);
+  const [recordedTrackPoints, setRecordedTrackPoints] = useState(0);
+  const [recorderBusy, setRecorderBusy] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [difficulty, setDifficulty] = useState<Difficulty>("Fácil");
@@ -66,6 +74,57 @@ export default function CreateRoute() {
     setDistanceVerified(false);
     setStreets([]);
     setGuidance([]);
+  }
+
+  function applyRecorded(r: RecordedRoute) {
+    setPoints(r.points);
+    setGeometry(r.geometry);
+    setDistanceKm(r.distanceKm);
+    setDistanceVerified(true);
+    setStreets(r.streets);
+    setGuidance(r.guidance);
+    setName(r.proposedName);
+    setDescription(r.proposedDescription);
+    setDifficulty(r.difficulty);
+    setDuration(r.durationMin);
+    setRecorded(true);
+    setRecordedTrackPoints(r.trackPoints);
+    setError(r.warning || "");
+  }
+
+  function discardRecording() {
+    if (!confirm("¿Descartar la ruta grabada?")) return;
+    setRecorded(false);
+    setPoints([]);
+    setGeometry([]);
+    setDistanceKm(null);
+    setDistanceVerified(false);
+    setStreets([]);
+    setGuidance([]);
+    setName("");
+    setDescription("");
+    setRecordedTrackPoints(0);
+    setError("");
+  }
+
+  function changeMode(next: Mode) {
+    if (next === mode) return;
+    if (mode === "walk" && recorderBusy) return;
+    if (mode === "walk" && recorded) {
+      if (!confirm("¿Salir del modo caminando y descartar la ruta grabada?")) return;
+      setRecorded(false);
+      setRecordedTrackPoints(0);
+      setPoints([]);
+      setGeometry([]);
+      setDistanceKm(null);
+      setDistanceVerified(false);
+      setStreets([]);
+      setGuidance([]);
+      setName("");
+      setDescription("");
+    }
+    setMode(next);
+    setError("");
   }
 
   const NEIGHBORHOODS: { name: string; coord: LatLng }[] = [
@@ -281,15 +340,18 @@ export default function CreateRoute() {
     }
   }
 
+  const showForm = mode !== "walk" || recorded;
+
   return (
     <div>
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Crear ruta</h2>
         <div className="row" style={{ marginBottom: 8 }}>
-          <button className={"btn " + (mode === "manual" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("manual")}>Manual</button>
-          <button className={"btn " + (mode === "auto" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("auto")}>Automática</button>
-          <button className={"btn " + (mode === "random" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("random")}>Aleatoria</button>
-          <button className={"btn " + (mode === "streets" ? "btn-primary" : "btn-secondary")} onClick={() => setMode("streets")}>Por calles</button>
+          <button className={"btn " + (mode === "manual" ? "btn-primary" : "btn-secondary")} onClick={() => changeMode("manual")} disabled={mode === "walk" && recorderBusy}>Manual</button>
+          <button className={"btn " + (mode === "auto" ? "btn-primary" : "btn-secondary")} onClick={() => changeMode("auto")} disabled={mode === "walk" && recorderBusy}>Automática</button>
+          <button className={"btn " + (mode === "random" ? "btn-primary" : "btn-secondary")} onClick={() => changeMode("random")} disabled={mode === "walk" && recorderBusy}>Aleatoria</button>
+          <button className={"btn " + (mode === "streets" ? "btn-primary" : "btn-secondary")} onClick={() => changeMode("streets")} disabled={mode === "walk" && recorderBusy}>Por calles</button>
+          <button className={"btn " + (mode === "walk" ? "btn-primary" : "btn-secondary")} onClick={() => changeMode("walk")}>🚶 Caminando</button>
         </div>
         {mode === "manual" && <p style={{ fontSize: "0.8rem", color: "#6b7280" }}>Toca el mapa para añadir puntos. Calcula la ruta real y guárdala.</p>}
         {mode === "random" && (
@@ -350,48 +412,87 @@ export default function CreateRoute() {
             </div>
           </div>
         )}
-        <label>Nombre</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Mi ruta" />
-        <label style={{ marginTop: 8 }}>Descripción</label>
-        <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Descripción (opcional)" />
-        <div className="row" style={{ marginTop: 8 }}>
-          <div style={{ flex: 1 }}>
-            <label>Dificultad</label>
-            <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)}>
-              <option>Fácil</option>
-              <option>Moderada</option>
-              <option>Difícil</option>
-            </select>
-          </div>
-          <div style={{ flex: 1 }}>
-            <label>Duración (min)</label>
-            <input type="number" value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
-          </div>
-        </div>
-        <label style={{ marginTop: 8 }}>Terreno</label>
-        <input value={terrain} onChange={(e) => setTerrain(e.target.value)} />
-        <div className="row" style={{ marginTop: 8 }}>
-          <button className="btn btn-secondary" onClick={undo} disabled={points.length === 0}>Deshacer</button>
-          <button className="btn btn-secondary" onClick={clear} disabled={points.length === 0}>Limpiar</button>
-        </div>
-        {mode === "manual" && (
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn btn-primary" onClick={calculate} disabled={points.length < 2 || calculating}>
-              {calculating ? "Calculando..." : "Calcular ruta real"}
-            </button>
-          </div>
+        {mode === "walk" && recorded && (
+          <p style={{ marginTop: 8, fontWeight: 600, color: "#2e7d5b" }}>
+            ✅ Ruta grabada: {distanceKm?.toFixed(2)} km · {duration} min. Revisa el nombre y guarda.
+          </p>
         )}
-        {distanceKm !== null && (
-          <p style={{ marginTop: 8, fontWeight: 600 }}>Distancia: {distanceKm.toFixed(2)} km · {points.length} puntos</p>
+        {mode === "walk" && recorded && streets.length > 0 && (
+          <div style={{ marginTop: 4 }}>
+            <label>Calles del recorrido</label>
+            <p style={{ fontSize: "0.85rem", color: "#374151", margin: "4px 0" }}>
+              {streets.join(" → ")}
+            </p>
+          </div>
         )}
         {error && <p style={{ color: "#dc2626", fontSize: "0.85rem" }}>{error}</p>}
-        <div className="row" style={{ marginTop: 8 }}>
-          <button className="btn btn-primary" onClick={save} disabled={saving}>
-            {saving ? "Guardando…" : "Guardar ruta"}
-          </button>
-        </div>
+
+        {showForm && (
+          <>
+            <label>Nombre</label>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Mi ruta" />
+            <label style={{ marginTop: 8 }}>Descripción</label>
+            <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Descripción (opcional)" />
+            <div className="row" style={{ marginTop: 8 }}>
+              <div style={{ flex: 1 }}>
+                <label>Dificultad</label>
+                <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)}>
+                  <option>Fácil</option>
+                  <option>Moderada</option>
+                  <option>Difícil</option>
+                </select>
+              </div>
+              <div style={{ flex: 1 }}>
+                <label>Duración (min)</label>
+                <input type="number" value={duration} onChange={(e) => setDuration(Number(e.target.value))} />
+              </div>
+            </div>
+            <label style={{ marginTop: 8 }}>Terreno</label>
+            <input value={terrain} onChange={(e) => setTerrain(e.target.value)} />
+            {mode !== "walk" && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn btn-secondary" onClick={undo} disabled={points.length === 0}>Deshacer</button>
+                <button className="btn btn-secondary" onClick={clear} disabled={points.length === 0}>Limpiar</button>
+              </div>
+            )}
+            {mode === "walk" && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn btn-secondary" onClick={discardRecording}>Descartar y grabar otra</button>
+              </div>
+            )}
+            {mode === "manual" && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn btn-primary" onClick={calculate} disabled={points.length < 2 || calculating}>
+                  {calculating ? "Calculando..." : "Calcular ruta real"}
+                </button>
+              </div>
+            )}
+            {distanceKm !== null && (
+              <p style={{ marginTop: 8, fontWeight: 600 }}>
+                Distancia: {distanceKm.toFixed(2)} km · {mode === "walk" ? `${recordedTrackPoints} puntos GPS` : `${points.length} puntos`}
+              </p>
+            )}
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="btn btn-primary" onClick={save} disabled={saving}>
+                {saving ? "Guardando…" : "Guardar ruta"}
+              </button>
+            </div>
+          </>
+        )}
       </div>
-      <MapView center={center} onMapClick={addPoint} waypoints={points} routeGeometry={geometry.length ? geometry : undefined} height="60vh" />
+      {mode === "walk" && !recorded ? (
+        <RouteRecorder onFinished={applyRecorded} onActiveChange={setRecorderBusy} />
+      ) : (
+        <MapView
+          center={center}
+          onMapClick={mode === "manual" ? addPoint : undefined}
+          waypoints={mode === "walk" ? undefined : points}
+          routeGeometry={geometry.length ? geometry : undefined}
+          startPoint={mode === "walk" ? points[0] : undefined}
+          height="60vh"
+          fitBounds={geometry.length > 1}
+        />
+      )}
     </div>
   );
 }

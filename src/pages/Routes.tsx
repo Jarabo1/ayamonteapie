@@ -60,8 +60,9 @@ export default function RoutesPage() {
           <button className="btn btn-secondary" onClick={() => setDiffFilter("Moderada")}>Moderada</button>
           <button className="btn btn-secondary" onClick={() => setDiffFilter("Difícil")}>Difícil</button>
         </div>
-        <div style={{ marginTop: 8 }}>
+        <div className="row" style={{ marginTop: 8 }}>
           <Link to="/crear"><button className="btn btn-primary">+ Crear nueva ruta</button></Link>
+          <Link to="/crear?modo=caminando"><button className="btn btn-secondary">🚶 Grabar ruta caminando</button></Link>
         </div>
       </div>
       {filtered.map((r: Route) => (
