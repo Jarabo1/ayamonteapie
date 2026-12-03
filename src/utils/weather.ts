@@ -113,6 +113,6 @@ export async function fetchTides(force = false): Promise<TideEvent[]> {
 
 export function nextTides(events: TideEvent[], count = 3): TideEvent[] {
   const now = Date.now();
-  const upcoming = events.filter((e) => e.time.getTime() >= now);
-  return (upcoming.length ? upcoming : events).slice(0, count);
+  // Solo mareas futuras: si ya no quedan en el horizonte, no mostramos las pasadas.
+  return events.filter((e) => e.time.getTime() >= now).slice(0, count);
 }

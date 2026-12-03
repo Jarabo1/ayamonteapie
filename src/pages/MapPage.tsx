@@ -17,6 +17,7 @@ export default function MapPage() {
   const route = allRoutes.find((r) => r.id === selected);
   const geom = (route?.geometry || []) as LatLng[];
   const displayCenter: LatLng = center || (pos || START_POINT);
+  const startMarker: LatLng = geom.length ? geom[0] : (pos || START_POINT);
 
   return (
     <div>
@@ -40,7 +41,7 @@ export default function MapPage() {
           {pos ? "Punto de salida: tu ubicación actual." : "Punto de salida: confluencia de calle Estadio con calle Sor Eloisa."}
         </p>
       </div>
-      <MapView center={displayCenter} routeGeometry={geom.length ? geom : undefined} userPos={pos} startPoint={pos ? pos : START_POINT} waypoints={route?.isCustom ? route.waypoints : undefined} height="65vh" />
+      <MapView center={displayCenter} routeGeometry={geom.length ? geom : undefined} userPos={pos} startPoint={startMarker} waypoints={route?.isCustom ? route.waypoints : undefined} height="65vh" fitBounds={geom.length > 1} />
       <div className="card">
         <p style={{ margin: 0, fontSize: "0.85rem" }}>
           <strong>PUNTO DE SALIDA:</strong> {pos ? "Tu ubicación actual (GPS)." : "Confluencia de calle Estadio con calle Sor Eloisa, Ayamonte (Huelva)."}

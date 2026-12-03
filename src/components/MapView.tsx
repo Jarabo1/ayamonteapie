@@ -1,6 +1,6 @@
 import { MapContainer, TileLayer, Marker, Polyline, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { LatLng } from "../types";
 
 const startIcon = L.divIcon({
@@ -17,6 +17,50 @@ const userIcon = L.divIcon({
   iconAnchor: [11, 11],
 });
 
+function FitBounds({ fitBounds, routeGeometry, walked }: { fitBounds: boolean; routeGeometry?: LatLng[]; walked?: LatLng[] }) {
+  const map = useMap();
+  const lastKey = useRef("");
+  const pts: LatLng[] = [];
+  if (routeGeometry) pts.push(...routeGeometry);
+  if (walked && walked.length) pts.push(...walked);
+  const mid = pts.length ? pts[Math.floor(pts.length / 2)] : null;
+  const key = pts.length < 2
+    ? ""
+    : `${pts.length}|${pts[0][0]},${pts[0][1]}|${mid![0]},${mid![1]}|${pts[pts.length - 1][0]},${pts[pts.length - 1][1]}`;
+  useEffect(() => {
+    if (!fitBounds || !key || lastKey.current === key) return;
+    lastKey.current = key;
+    const b = L.latLngBounds(pts.map((p) => L.latLng(p[0], p[1])));
+    map.fitBounds(b, { padding: [20, 20] });
+    // `pts` se reconstruye en cada render; `key` resume si el trazado cambió.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, fitBounds, key]);
+  return null;
+}
+
+function CenterSync({ center, follow }: { center: LatLng; follow: boolean }) {
+  const map = useMap();
+  const first = useRef(true);
+  const lat = center[0];
+  const lng = center[1];
+  useEffect(() => {
+    // El MapContainer ya se crea centrado; evita un salto en el primer render.
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const target = L.latLng(lat, lng);
+    if (follow) map.panTo(target, { animate: true, duration: 0.6 });
+    else map.setView(target, map.getZoom(), { animate: false });
+  }, [map, lat, lng, follow]);
+  return null;
+}
+
+function ClickHandler({ onMapClick }: { onMapClick?: (p: LatLng) => void }) {
+  useMapEvents({ click: (e) => onMapClick?.([e.latlng.lat, e.latlng.lng]) });
+  return null;
+}
+
 export interface MapViewProps {
   center: LatLng;
   zoom?: number;
@@ -28,31 +72,13 @@ export interface MapViewProps {
   height?: string;
   onMapClick?: (p: LatLng) => void;
   fitBounds?: boolean;
+  /** Sigue al usuario cuando cambia el centro (útil durante la caminata). */
+  follow?: boolean;
 }
 
 export default function MapView({
-  center, zoom = 15, routeGeometry, walked, userPos, startPoint, waypoints, height = "60vh", onMapClick, fitBounds = false,
+  center, zoom = 15, routeGeometry, walked, userPos, startPoint, waypoints, height = "60vh", onMapClick, fitBounds = false, follow = false,
 }: MapViewProps) {
-  // fit bounds
-  const Fit = () => {
-    const map = useMap();
-    useEffect(() => {
-      const pts: LatLng[] = [];
-      if (routeGeometry) pts.push(...routeGeometry);
-      if (walked && walked.length) pts.push(...walked);
-      if (pts.length > 1) {
-        const b = L.latLngBounds(pts.map((p) => L.latLng(p[0], p[1])));
-        map.fitBounds(b, { padding: [20, 20] });
-      }
-    }, [map]);
-    return null;
-  };
-
-  const ClickHandler = () => {
-    useMapEvents({ click: (e) => onMapClick?.([e.latlng.lat, e.latlng.lng]) });
-    return null;
-  };
-
   return (
     <div style={{ height, width: "100%", borderRadius: 12, overflow: "hidden" }}>
       <MapContainer center={center} zoom={zoom} style={{ height: "100%", width: "100%" }} scrollWheelZoom>
@@ -60,8 +86,9 @@ export default function MapView({
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-        {onMapClick && <ClickHandler />}
-        {fitBounds && <Fit />}
+        {onMapClick && <ClickHandler onMapClick={onMapClick} />}
+        {fitBounds && <FitBounds fitBounds={fitBounds} routeGeometry={routeGeometry} walked={walked} />}
+        <CenterSync center={center} follow={follow} />
         {startPoint && <Marker position={startPoint} icon={startIcon} title="PUNTO DE SALIDA" />}
         {routeGeometry && routeGeometry.length > 1 && (
           <Polyline positions={routeGeometry} color="#2e7d5b" weight={4} opacity={0.8} />

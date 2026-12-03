@@ -13,6 +13,7 @@ export default function RouteDetail() {
   const navigate = useNavigate();
   const { pos, request } = useUserLocation();
   const [allRoutes, setAllRoutes] = useState<Route[]>(staticRoutes);
+  const [routesLoaded, setRoutesLoaded] = useState(false);
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [approxInGeom, setApproxInGeom] = useState<LatLng[]>([]);
   const [approxInDist, setApproxInDist] = useState<number>(0);
@@ -23,8 +24,10 @@ export default function RouteDetail() {
   const [userStreet, setUserStreet] = useState<string>("");
 
   useEffect(() => {
-    getAllCustomRoutes().then((c) => setAllRoutes([...staticRoutes, ...c]));
-    getChosenRouteId().then(setChosenId);
+    getAllCustomRoutes()
+      .then((c) => { setAllRoutes([...staticRoutes, ...c]); setRoutesLoaded(true); })
+      .catch(() => setRoutesLoaded(true));
+    getChosenRouteId().then(setChosenId).catch(() => {});
   }, []);
 
   const route = allRoutes.find((r) => r.id === id);
@@ -42,55 +45,37 @@ export default function RouteDetail() {
   }, [pos]);
 
   useEffect(() => {
+    let cancelled = false;
     setApproxInGeom([]);
     setApproxInDist(0);
+    setApproxInStreets([]);
     setApproxOutGeom([]);
     setApproxOutDist(0);
-    if (!pos || !route || route.isCustom) return;
+    setApproxOutStreets([]);
+    if (!pos || !route || route.isCustom) return () => { cancelled = true; };
     const geom = (route.geometry && route.geometry.length) ? route.geometry : [];
     const reverse = geom.length >= 2 && haversineM(pos, geom[geom.length - 1]) < haversineM(pos, geom[0]);
     const usedGeom = reverse ? [...geom].reverse() : geom;
     const first = usedGeom.length ? usedGeom[0] : route.startPoint;
     const last = usedGeom.length ? usedGeom[usedGeom.length - 1] : route.startPoint;
-    const urlIn = `https://router.project-osrm.org/route/v1/foot/${pos[1]},${pos[0]};${first[1]},${first[0]}?overview=full&geometries=geojson&steps=true`;
-    const urlOut = `https://router.project-osrm.org/route/v1/foot/${last[1]},${last[0]};${pos[1]},${pos[0]}?overview=full&geometries=geojson&steps=true`;
-    fetch(urlIn).then((r) => r.json()).then((json) => {
-      if (json.code !== "Ok") return;
-      const r0 = json.routes[0];
-      setApproxInGeom(r0.geometry.coordinates.map((c: number[]) => [c[1], c[0]] as LatLng));
-      setApproxInDist(r0.distance);
-      const sts: string[] = [];
-      for (const leg of r0.legs) for (const step of leg.steps) {
-        const n = (step.name || "").trim();
-        if (n && (sts.length === 0 || sts[sts.length - 1] !== n)) sts.push(n);
-      }
-      setApproxInStreets(sts);
-    }).catch(() => {});
     fetchFootRoute([pos, first]).then((r0) => {
+      if (cancelled) return;
       setApproxInGeom(r0.geometry);
       setApproxInDist(r0.distanceM);
       setApproxInStreets(r0.streets);
     }).catch(() => {});
-    fetch(urlOut).then((r) => r.json()).then((json) => {
-      if (json.code !== "Ok") return;
-      const r0 = json.routes[0];
-      setApproxOutGeom(r0.geometry.coordinates.map((c: number[]) => [c[1], c[0]] as LatLng));
-      setApproxOutDist(r0.distance);
-      const sts: string[] = [];
-      for (const leg of r0.legs) for (const step of leg.steps) {
-        const n = (step.name || "").trim();
-        if (n && (sts.length === 0 || sts[sts.length - 1] !== n)) sts.push(n);
-      }
-      setApproxOutStreets(sts);
-    }).catch(() => {});
     fetchFootRoute([last, pos]).then((r0) => {
+      if (cancelled) return;
       setApproxOutGeom(r0.geometry);
       setApproxOutDist(r0.distanceM);
       setApproxOutStreets(r0.streets);
     }).catch(() => {});
+    return () => { cancelled = true; };
   }, [pos, route]);
 
-  if (!route) return <div className="card">Ruta no encontrada.</div>;
+  if (!route) {
+    return <div className="card">{routesLoaded ? "Ruta no encontrada." : "Cargando ruta…"}</div>;
+  }
 
   const baseGeomRaw = (route.geometry || []) as LatLng[];
   const reverse = !!pos && !route.isCustom && baseGeomRaw.length >= 2 && haversineM(pos, baseGeomRaw[baseGeomRaw.length - 1]) < haversineM(pos, baseGeomRaw[0]);
@@ -182,7 +167,7 @@ export default function RouteDetail() {
       </div>
       <div className="card">
         <h3>Mapa de la ruta</h3>
-        <MapView center={center} routeGeometry={geom} startPoint={route.startPoint} waypoints={route.isCustom ? route.waypoints : undefined} height="50vh" fitBounds />
+        <MapView center={center} routeGeometry={geom} startPoint={baseGeom.length ? baseGeom[0] : (route.startPoint || START_POINT)} waypoints={route.isCustom ? route.waypoints : undefined} height="50vh" fitBounds />
       </div>
       <div className="card">
         <h3>Calles del recorrido (en orden)</h3>

@@ -46,14 +46,16 @@ export default function Home() {
       setWalks(ws);
       const now = new Date();
       const start = new Date(now);
-      start.setDate(now.getDate() - now.getDay());
+      // La semana empieza en lunes (getDay() devuelve 0 para domingo).
+      const daysSinceMonday = (now.getDay() + 6) % 7;
+      start.setDate(now.getDate() - daysSinceMonday);
       start.setHours(0, 0, 0, 0);
       const km = ws.filter((w) => w.startedAt >= start.getTime()).reduce((s, w) => s + w.distanceM, 0) / 1000;
       setWeeklyKm(km);
     });
     getAllCustomRoutes().then((c) => setAllRoutes([...staticRoutes, ...c]));
     getChosenRouteId().then(setChosenId);
-    getKV<number>("goalKm").then((g) => { if (g) setGoalKm(g); });
+    getKV<number>("goalKm").then((g) => { if (typeof g === "number") setGoalKm(g); });
   }, []);
 
   const chosenRoute = allRoutes.find((r) => r.id === chosenId) || null;
@@ -70,7 +72,8 @@ export default function Home() {
   const upcomingTides = nextTides(tides);
 
   async function repeatLast() {
-    if (lastWalk?.routeId) await setChosenRouteId(lastWalk.routeId);
+    // Sin ruta asociada debe ser una caminata libre, no reutilizar la ruta elegida.
+    await setChosenRouteId(lastWalk?.routeId ?? null);
     navigate("/caminar");
   }
 
@@ -130,7 +133,7 @@ export default function Home() {
               ))}
             </div>
           ) : (
-            <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>{tidesError || "Cargando mareas…"}</p>
+            <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>{weatherLoading ? "Cargando mareas…" : (tidesError || "No hay mareas próximas en las próximas horas.")}</p>
           )}
         </div>
       </div>
@@ -179,7 +182,7 @@ export default function Home() {
               <div style={{ marginTop: 10 }}>
                 <h4 style={{ margin: "4px 0" }}>Calles del recorrido</h4>
                 <ol style={{ margin: 0, paddingLeft: 18, fontSize: "0.85rem" }}>
-                  {Array.from(new Set(chosenRoute.indications)).map((ind, i) => <li key={i}>{ind}</li>)}
+                  {chosenRoute.indications.map((ind, i) => <li key={i}>{ind}</li>)}
                 </ol>
               </div>
             )}

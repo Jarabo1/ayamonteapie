@@ -98,21 +98,19 @@ export default function Stats() {
   const avgSpeed = walks.length ? walks.reduce((s, w) => s + w.avgSpeedKmh, 0) / walks.length : 0;
   const bestDist = walks.length ? Math.max(...walks.map((w) => w.distanceM)) / 1000 : 0;
   const bestDur = walks.length ? Math.max(...walks.map((w) => w.durationSec)) : 0;
-  const _now = new Date();
-  const _start = new Date(_now); _start.setDate(_now.getDate() - _now.getDay()); _start.setHours(0,0,0,0);
-  const weeklyKm = walks.filter((w) => w.startedAt >= _start.getTime()).reduce((s,w)=>s+w.distanceM,0)/1000;
 
   const streak = computeStreaks(walks);
   const bestSpeed = walks.length ? Math.max(...walks.map((w) => w.avgSpeedKmh)) : 0;
 
-  const today = new Date();
-  const weekStart = new Date(today);
-  weekStart.setDate(today.getDate() - today.getDay());
+  const weekStart = new Date();
   weekStart.setHours(0, 0, 0, 0);
+  // La semana empieza en lunes (getDay() devuelve 0 para domingo).
+  weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
   const prevWeekStart = new Date(weekStart);
   prevWeekStart.setDate(weekStart.getDate() - 7);
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const weeklyKm = sumKm(walks, weekStart.getTime(), Date.now() + 1);
+  const monthStart = new Date(weekStart.getFullYear(), weekStart.getMonth(), 1);
+  const prevMonthStart = new Date(weekStart.getFullYear(), weekStart.getMonth() - 1, 1);
   const endTs = Date.now() + 1;
   const thisWeekKm = sumKm(walks, weekStart.getTime(), endTs);
   const prevWeekKm = sumKm(walks, prevWeekStart.getTime(), weekStart.getTime());

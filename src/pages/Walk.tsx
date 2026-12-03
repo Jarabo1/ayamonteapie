@@ -17,7 +17,7 @@ export default function Walk() {
   const [points, setPoints] = useState<TrackPoint[]>([]);
   const [pos, setPos] = useState<LatLng | null>(null);
   const [error, setError] = useState<string>("");
-  const [tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
   const [summary, setSummary] = useState<{ distanceM: number; durationSec: number; avgSpeedKmh: number; maxSpeedKmh: number; calories: number } | null>(null);
   const [chosenRoute, setChosenRoute] = useState<Route | null>(null);
   const [instruction, setInstruction] = useState<string>("");
@@ -114,8 +114,9 @@ export default function Walk() {
     let diff = b2 - b1;
     while (diff > 180) diff -= 360;
     while (diff < -180) diff += 360;
-    if (diff > 30) return "izquierda";
-    if (diff < -30) return "derecha";
+    // El rumbo crece en sentido horario: un incremento es un giro a la derecha.
+    if (diff > 30) return "derecha";
+    if (diff < -30) return "izquierda";
     return "recto";
   }
 
@@ -138,10 +139,36 @@ export default function Walk() {
     }));
   }
 
-  function guide(pos: LatLng) {
-    const r = chosenRouteRef.current;
-    if (!r || !r.geometry || r.geometry.length < 2) return;
+  // Si el usuario empieza cerca del final del trazado, se recorre la ruta al revés
+  // para que las indicaciones sigan el sentido real de la marcha.
+  function orientRouteToStart(r: Route, p: LatLng): Route {
     const geom = r.geometry;
+    if (!geom || geom.length < 2) return r;
+    const dStart = haversineM(p, geom[0]);
+    const dEnd = haversineM(p, geom[geom.length - 1]);
+    if (dEnd + 10 >= dStart) return r;
+    return {
+      ...r,
+      geometry: [...geom].reverse(),
+      guidance: r.guidance?.length ? [...r.guidance].reverse() : r.guidance,
+      indications: [...r.indications].reverse(),
+    };
+  }
+
+  function guide(pos: LatLng) {
+    let r = chosenRouteRef.current;
+    if (!r || !r.geometry || r.geometry.length < 2) return;
+    if (!orientedRef.current) {
+      orientedRef.current = true;
+      const oriented = orientRouteToStart(r, pos);
+      if (oriented !== r) {
+        r = oriented;
+        chosenRouteRef.current = r;
+        setChosenRoute(r);
+      }
+    }
+    const geom = r.geometry;
+    if (!geom || geom.length < 2) return;
     const { idx: best, distM: bestD } = nearestOnPath(pos, geom);
 
     const threshold = offRouteAlertRef.current ? Math.max(40, offRouteAlertMRef.current) : 40;
@@ -170,7 +197,6 @@ export default function Walk() {
               setChosenRoute(chosenRouteRef.current);
               lastSpokenIdxRef.current = -1;
               lastSpokenAtRef.current = Date.now();
-              if (!offRouteAlertRef.current) speak("Te has desviado. Recalculando ruta.");
             }
           }).catch(() => {}).finally(() => { recalcRef.current = false; });
         });
@@ -248,13 +274,17 @@ export default function Walk() {
         setStatus("paused");
         statusRef.current = "paused";
         setRestored(true);
+        orientedRef.current = true;
         setInstruction("Caminata recuperada. Pulsa REANUDAR para continuar.");
       }
-      const id = await getChosenRouteId();
-      if (id) {
+      const savedChosenId = await getChosenRouteId();
+      // Al recuperar una caminata se respeta la ruta con la que se empezó;
+      // una caminata libre no debe heredar la ruta elegida después.
+      const targetRouteId = saved ? (saved.routeId ?? null) : savedChosenId;
+      if (targetRouteId) {
         const custom = await getAllCustomRoutes();
         const all = [...staticRoutes, ...custom];
-        const r = all.find((x) => x.id === id) || null;
+        const r = all.find((x) => x.id === targetRouteId) || null;
         setChosenRoute(r);
         chosenRouteRef.current = r;
       }
@@ -284,6 +314,7 @@ export default function Walk() {
   const offRouteAlertRef = useRef<boolean>(true);
   const offRouteAlertMRef = useRef<number>(50);
   const offRouteWarnedRef = useRef<boolean>(false);
+  const orientedRef = useRef<boolean>(false);
 
   useEffect(() => { offRouteAlertRef.current = offRouteAlert; }, [offRouteAlert]);
   useEffect(() => { offRouteAlertMRef.current = offRouteAlertM; }, [offRouteAlertM]);
@@ -366,7 +397,7 @@ export default function Walk() {
   const elapsedSec = (() => {
     if (status === "idle" || status === "finished") return 0;
     const base = status === "paused" ? pausedAtRef.current : Date.now();
-    return Math.max(0, (base - startedAtRef.current - pausedMsRef.current) / 1000) + tick * 0;
+    return Math.max(0, (base - startedAtRef.current - pausedMsRef.current) / 1000);
   })();
 
   const distanceM = (() => {
@@ -401,11 +432,16 @@ export default function Walk() {
     maxSpeedRef.current = 0;
     startedAtRef.current = Date.now();
     pausedMsRef.current = 0;
+    pausedAtRef.current = 0;
+    orientedRef.current = false;
+    lastSpokenIdxRef.current = -1;
+    lastSpokenAtRef.current = 0;
+    offRouteWarnedRef.current = false;
+    setOffRouteM(null);
     setStatus("running");
     statusRef.current = "running";
     persistSession();
     requestWakeLock();
-    lastSpokenIdxRef.current = -1;
     const r = chosenRouteRef.current;
     if (r) {
       const first = r.guidance?.length ? r.guidance[0].name : r.indications?.length ? r.indications[0] : "el punto de salida";
@@ -459,7 +495,7 @@ export default function Walk() {
   }
 
   function pause() {
-    if (status !== "running") return;
+    if (statusRef.current !== "running") return;
     pausedAtRef.current = Date.now();
     setStatus("paused");
     statusRef.current = "paused";
@@ -468,14 +504,16 @@ export default function Walk() {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
+    releaseWakeLock();
   }
 
   function resume() {
-    if (status !== "paused") return;
+    if (statusRef.current !== "paused") return;
     pausedMsRef.current += Date.now() - pausedAtRef.current;
     setStatus("running");
     statusRef.current = "running";
     setRestored(false);
+    orientedRef.current = true;
     persistSession();
     requestWakeLock();
     const id = navigator.geolocation.watchPosition(
@@ -511,6 +549,8 @@ export default function Walk() {
   }
 
   async function finish() {
+    if (statusRef.current === "finished") return;
+    const wasPaused = statusRef.current === "paused";
     statusRef.current = "finished";
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
@@ -519,7 +559,10 @@ export default function Walk() {
     releaseWakeLock();
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     const endedAt = Date.now();
-    const dur = Math.max(0, (endedAt - startedAtRef.current - pausedMsRef.current) / 1000);
+    // Si se finaliza en pausa, ese tiempo también debe descontarse.
+    const totalPausedMs = pausedMsRef.current + (wasPaused ? Math.max(0, endedAt - pausedAtRef.current) : 0);
+    pausedMsRef.current = totalPausedMs;
+    const dur = Math.max(0, (endedAt - startedAtRef.current - totalPausedMs) / 1000);
     const dist = distanceM;
     const walk = {
       id: crypto.randomUUID(),
@@ -535,10 +578,14 @@ export default function Walk() {
       routeId: chosenRouteRef.current?.id,
       routeName: chosenRouteRef.current?.name,
     };
-    await saveWalk(walk);
-    clearWalkSession();
     setSummary({ distanceM: dist, durationSec: dur, avgSpeedKmh: walk.avgSpeedKmh, maxSpeedKmh: walk.maxSpeedKmh, calories: walk.calories });
     setStatus("finished");
+    try {
+      await saveWalk(walk);
+      clearWalkSession();
+    } catch {
+      setError("No se pudo guardar la caminata en el dispositivo.");
+    }
   }
 
   function reset() {
@@ -558,6 +605,9 @@ export default function Walk() {
   const displayAvg = summary ? summary.avgSpeedKmh : avgSpeedKmh;
   const displayMax = summary ? summary.maxSpeedKmh : maxSpeedRef.current;
   const center: LatLng = pos || START_POINT;
+  const startMarker: LatLng = points.length
+    ? ([points[0].lat, points[0].lng] as LatLng)
+    : (chosenRoute?.startPoint || pos || START_POINT);
   const walked: LatLng[] = points.map((p) => [p.lat, p.lng]);
   const hasLocation = !!pos || points.length > 0;
 
@@ -592,7 +642,15 @@ export default function Walk() {
         </p>
       </div>
 
-      <MapView center={center} userPos={pos} walked={walked.length ? walked : undefined} startPoint={pos || START_POINT} height="45vh" />
+      <MapView
+        center={center}
+        userPos={pos}
+        walked={walked.length ? walked : undefined}
+        routeGeometry={chosenRoute?.geometry}
+        startPoint={startMarker}
+        height="45vh"
+        follow
+      />
 
       <div className="walk-stats">
         <div className="walk-stat"><div className="v">{formatDistance(displayDistance)}</div><div className="l">Distancia</div></div>

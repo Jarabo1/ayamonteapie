@@ -4,6 +4,7 @@ import MapView from "../components/MapView";
 import { useUserLocation } from "../hooks/useUserLocation";
 import { saveCustomRoute } from "../utils/storage";
 import { haversineM, fetchFootRoute } from "../utils/geo";
+import { fetchElevationGainM } from "../utils/elevation";
 import type { Route, LatLng, Difficulty, GuidanceStep } from "../types";
 
 function offsetKm(origin: LatLng, km: number, angleRad: number): LatLng {
@@ -33,9 +34,11 @@ export default function CreateRoute() {
   const [points, setPoints] = useState<LatLng[]>([]);
   const [geometry, setGeometry] = useState<LatLng[]>([]);
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
+  const [distanceVerified, setDistanceVerified] = useState(false);
   const [streets, setStreets] = useState<string[]>([]);
   const [guidance, setGuidance] = useState<GuidanceStep[]>([]);
   const [calculating, setCalculating] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [startStreet, setStartStreet] = useState("");
   const [endStreet, setEndStreet] = useState("");
@@ -44,12 +47,14 @@ export default function CreateRoute() {
     setPoints((prev) => [...prev, p]);
     setGeometry([]);
     setDistanceKm(null);
+    setDistanceVerified(false);
   }
 
   function undo() {
     setPoints((prev) => prev.slice(0, -1));
     setGeometry([]);
     setDistanceKm(null);
+    setDistanceVerified(false);
     setStreets([]);
     setGuidance([]);
   }
@@ -58,6 +63,7 @@ export default function CreateRoute() {
     setPoints([]);
     setGeometry([]);
     setDistanceKm(null);
+    setDistanceVerified(false);
     setStreets([]);
     setGuidance([]);
   }
@@ -76,7 +82,7 @@ export default function CreateRoute() {
   async function generateCore(origin: LatLng, difficulty: Difficulty, target: number, label: string) {
     setGenerating(true);
     setError("");
-    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[]; guidance: GuidanceStep[] } | null = null;
+    let best: { points: LatLng[]; geometry: LatLng[]; distance: number; streets: string[]; guidance: GuidanceStep[]; verified: boolean } | null = null;
     for (let attempt = 0; attempt < 15; attempt++) {
       const radius = (target / (2 * Math.PI)) * (0.45 + Math.random() * 0.35);
       const n = 4 + Math.floor(Math.random() * 3);
@@ -91,7 +97,7 @@ export default function CreateRoute() {
         const r = await fetchFootRoute(wps);
         const dist = r.distanceM / 1000;
         if (!best || Math.abs(dist - target) < Math.abs(best.distance - target)) {
-          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets, guidance: r.steps };
+          best = { points: wps, geometry: r.geometry, distance: dist, streets: r.streets, guidance: r.steps, verified: true };
         }
         if (Math.abs(dist - target) < target * 0.15) break;
       } catch {
@@ -109,12 +115,13 @@ export default function CreateRoute() {
       wps.push(origin);
       let d = 0;
       for (let i = 1; i < wps.length; i++) d += haversineM(wps[i - 1], wps[i]);
-      best = { points: wps, geometry: wps, distance: d / 1000, streets: [], guidance: [] };
+      best = { points: wps, geometry: wps, distance: d / 1000, streets: [], guidance: [], verified: false };
       setError("No se pudo generar por calles; ruta aproximada en línea recta.");
     }
     setPoints(best.points);
     setGeometry(best.geometry);
     setDistanceKm(best.distance);
+    setDistanceVerified(best.verified);
     setStreets(best.streets);
     setGuidance(best.guidance);
     setName(`Ruta ${label} ${best.distance.toFixed(1)} km`);
@@ -124,7 +131,7 @@ export default function CreateRoute() {
   async function generateAuto() {
     const origin = pos || center;
     const speedKmh = difficulty === "Fácil" ? 4.5 : difficulty === "Moderada" ? 5.5 : 6.5;
-    const km = useTime ? (targetKm > 0 ? targetKm : (duration / 60) * speedKmh) : targetKm;
+    const km = useTime ? (duration / 60) * speedKmh : targetKm;
     const target = Math.max(2, Math.min(9.5, km));
     await generateCore(origin, difficulty, target, "automática");
   }
@@ -186,6 +193,7 @@ export default function CreateRoute() {
     setPoints(best.points);
     setGeometry(best.geometry);
     setDistanceKm(best.distance);
+    setDistanceVerified(true);
     setStreets(best.streets);
     setGuidance(best.guidance);
     setDifficulty("Moderada");
@@ -204,6 +212,7 @@ export default function CreateRoute() {
       const r = await fetchFootRoute(wps);
       setGeometry(r.geometry);
       setDistanceKm(r.distanceM / 1000);
+      setDistanceVerified(true);
       setStreets(r.streets);
       setGuidance(r.steps);
     } catch {
@@ -214,6 +223,7 @@ export default function CreateRoute() {
       for (let i = 1; i < wps.length; i++) d += haversineM(wps[i - 1], wps[i]);
       setGeometry(wps);
       setDistanceKm(d / 1000);
+      setDistanceVerified(false);
       setStreets([]);
       setGuidance([]);
       setError("No se pudo calcular la ruta por calles; se usa distancia en línea recta (pendiente de verificar).");
@@ -225,6 +235,22 @@ export default function CreateRoute() {
   async function save() {
     if (!name.trim()) { setError("Indica un nombre para la ruta."); return; }
     if (points.length < 2) { setError("Añade al menos 2 puntos."); return; }
+    if (distanceKm === null) { setError("Calcula la ruta antes de guardarla."); return; }
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    const geom = geometry.length ? geometry : [...points];
+    let elevationGainM: number | undefined;
+    let elevationVerified = false;
+    try {
+      const gain = await fetchElevationGainM(geom);
+      if (gain !== null) {
+        elevationGainM = gain;
+        elevationVerified = true;
+      }
+    } catch {
+      // Sin conexión con Open-Meteo: se guarda la ruta sin desnivel verificado.
+    }
     const route: Route = {
       id: "custom-" + crypto.randomUUID(),
       name: name.trim(),
@@ -233,26 +259,26 @@ export default function CreateRoute() {
       difficulty,
       terrain,
       estimatedDurationMin: duration,
-      elevationVerified: false,
-      distanceKm: distanceKm ?? undefined,
-      distanceVerified: distanceKm !== null,
+      elevationGainM,
+      elevationVerified,
+      distanceKm,
+      distanceVerified,
       startPoint: points[0],
       waypoints: points,
-      geometry: (() => {
-        const g = geometry.length ? geometry : (points.length ? [...points] : []);
-        if (g.length >= 2 && (g[0][0] !== g[g.length-1][0] || g[0][1] !== g[g.length-1][1])) {
-          return [...g, g[0]];
-        }
-        return g;
-      })(),
+      geometry: geom,
       guidance: guidance.length ? guidance : undefined,
       indications: streets.length ? streets : (points.length > 1 ? points.map((_, i) => `Punto ${i + 1}`) : []),
       photos: [],
       verified: false,
       isCustom: true,
     };
-    await saveCustomRoute(route);
-    navigate("/rutas");
+    try {
+      await saveCustomRoute(route);
+      navigate("/rutas");
+    } catch {
+      setError("No se pudo guardar la ruta en el dispositivo.");
+      setSaving(false);
+    }
   }
 
   return (
@@ -360,7 +386,9 @@ export default function CreateRoute() {
         )}
         {error && <p style={{ color: "#dc2626", fontSize: "0.85rem" }}>{error}</p>}
         <div className="row" style={{ marginTop: 8 }}>
-          <button className="btn btn-primary" onClick={save}>Guardar ruta</button>
+          <button className="btn btn-primary" onClick={save} disabled={saving}>
+            {saving ? "Guardando…" : "Guardar ruta"}
+          </button>
         </div>
       </div>
       <MapView center={center} onMapClick={addPoint} waypoints={points} routeGeometry={geometry.length ? geometry : undefined} height="60vh" />

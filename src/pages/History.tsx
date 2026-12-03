@@ -34,10 +34,16 @@ export default function History() {
             <input type="file" accept="application/json" style={{ display: "none" }} onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
-              const text = await f.text();
-              await importBackup(text);
-              reload();
-              alert("Backup importado");
+              try {
+                const text = await f.text();
+                await importBackup(text);
+                reload();
+                alert("Backup importado");
+              } catch {
+                alert("No se pudo importar el backup: el archivo no es válido.");
+              } finally {
+                e.target.value = "";
+              }
             }} />
           </label>
         </div>
