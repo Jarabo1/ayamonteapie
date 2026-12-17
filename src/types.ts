@@ -40,6 +40,20 @@ export interface TrackPoint {
   speed?: number;
 }
 
+export interface RecordedRoute {
+  points: LatLng[];
+  geometry: LatLng[];
+  distanceKm: number;
+  durationMin: number;
+  streets: string[];
+  guidance: GuidanceStep[];
+  proposedName: string;
+  proposedDescription: string;
+  difficulty: Difficulty;
+  trackPoints: number;
+  warning?: string;
+}
+
 export interface Walk {
   id: string;
   startedAt: number;

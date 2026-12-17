@@ -2,9 +2,43 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { readWalkSession, walkSessionDistanceM, WALK_SESSION_EVENT } from "../utils/walkSession";
 import type { StoredWalkSession } from "../utils/walkSession";
-import { readRouteDraft, routeDraftDistanceM, ROUTE_DRAFT_EVENT } from "../utils/routeDraft";
-import type { StoredRouteDraft } from "../utils/routeDraft";
+import { useRouteRecorder } from "../hooks/useRouteRecorder";
 import { formatDistance } from "../utils/geo";
+
+function RouteDraftBanner({ hasWalk }: { hasWalk: boolean }) {
+  const rec = useRouteRecorder();
+  const location = useLocation();
+  if (location.pathname === "/crear") return null;
+  if (rec.status === "idle" && !rec.pendingResult) return null;
+
+  const pending = rec.pendingResult !== null;
+  const processing = rec.status === "processing";
+  const paused = rec.status === "paused";
+  const title = pending
+    ? "✅ Ruta lista para revisar"
+    : processing
+      ? "⏳ Creando ruta…"
+      : paused
+        ? "⏸ Ruta en pausa"
+        : "📍 Grabando ruta";
+  const detail = pending
+    ? "Revisar →"
+    : processing
+      ? "Espera…"
+      : `${formatDistance(rec.distanceM)} · Volver →`;
+
+  return (
+    <NavLink
+      to="/crear?modo=caminando"
+      className="walk-banner"
+      style={hasWalk ? { bottom: 118 } : undefined}
+      aria-label="Volver a la grabación de ruta"
+    >
+      <span>{title}</span>
+      <span>{detail}</span>
+    </NavLink>
+  );
+}
 
 const tabs = [
   { to: "/", label: "Inicio", icon: "🏠" },
@@ -22,19 +56,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [hc, setHc] = useState<boolean>(localStorage.getItem("highContrast") === "1");
   const location = useLocation();
   const [activeWalk, setActiveWalk] = useState<StoredWalkSession | null>(() => readWalkSession());
-  const [activeDraft, setActiveDraft] = useState<StoredRouteDraft | null>(() => readRouteDraft());
   useEffect(() => {
-    const update = () => {
-      setActiveWalk(readWalkSession());
-      setActiveDraft(readRouteDraft());
-    };
+    const update = () => setActiveWalk(readWalkSession());
     window.addEventListener(WALK_SESSION_EVENT, update);
-    window.addEventListener(ROUTE_DRAFT_EVENT, update);
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
     return () => {
       window.removeEventListener(WALK_SESSION_EVENT, update);
-      window.removeEventListener(ROUTE_DRAFT_EVENT, update);
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
@@ -68,17 +96,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <span>{formatDistance(walkSessionDistanceM(activeWalk))} · Volver →</span>
         </NavLink>
       )}
-      {activeDraft && location.pathname !== "/crear" && (
-        <NavLink
-          to="/crear?modo=caminando"
-          className="walk-banner"
-          style={activeWalk ? { bottom: 118 } : undefined}
-          aria-label="Volver a la grabación de ruta sin terminar"
-        >
-          <span>📍 Ruta sin terminar</span>
-          <span>{formatDistance(routeDraftDistanceM(activeDraft))} · Volver →</span>
-        </NavLink>
-      )}
+      <RouteDraftBanner hasWalk={!!activeWalk} />
       <nav className="bottomnav">
         {tabs.map((t) => (
           <NavLink key={t.to} to={t.to} className={({ isActive }) => "navitem" + (isActive ? " active" : "")} end={t.to === "/"}>

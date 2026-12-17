@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import MapView from "../components/MapView";
-import RouteRecorder, { type RecordedRoute } from "../components/RouteRecorder";
+import RouteRecorder from "../components/RouteRecorder";
 import { useUserLocation } from "../hooks/useUserLocation";
+import { useRouteRecorder } from "../hooks/useRouteRecorder";
+import { clearPendingRecordedRouteResult } from "../utils/routeRecorderEngine";
 import { saveCustomRoute } from "../utils/storage";
 import { haversineM, fetchFootRoute } from "../utils/geo";
 import { fetchElevationGainM } from "../utils/elevation";
-import type { Route, LatLng, Difficulty, GuidanceStep } from "../types";
+import type { Route, LatLng, Difficulty, GuidanceStep, RecordedRoute } from "../types";
 
 type Mode = "manual" | "auto" | "random" | "streets" | "walk";
 
@@ -24,13 +26,15 @@ export default function CreateRoute() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { pos } = useUserLocation();
+  const rec = useRouteRecorder();
   const center = pos || [37.2169243, -7.3973623] as LatLng;
 
-  const initialMode: Mode = searchParams.get("modo") === "caminando" ? "walk" : "manual";
+  const recorderBusy = rec.status === "recording" || rec.status === "paused" || rec.status === "processing";
+  const hasRecorderWork = recorderBusy || rec.pendingResult !== null;
+  const initialMode: Mode = searchParams.get("modo") === "caminando" || hasRecorderWork ? "walk" : "manual";
   const [mode, setMode] = useState<Mode>(initialMode);
   const [recorded, setRecorded] = useState(false);
   const [recordedTrackPoints, setRecordedTrackPoints] = useState(0);
-  const [recorderBusy, setRecorderBusy] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [difficulty, setDifficulty] = useState<Difficulty>("Fácil");
@@ -94,6 +98,7 @@ export default function CreateRoute() {
 
   function discardRecording() {
     if (!confirm("¿Descartar la ruta grabada?")) return;
+    clearPendingRecordedRouteResult();
     setRecorded(false);
     setPoints([]);
     setGeometry([]);
@@ -112,6 +117,7 @@ export default function CreateRoute() {
     if (mode === "walk" && recorderBusy) return;
     if (mode === "walk" && recorded) {
       if (!confirm("¿Salir del modo caminando y descartar la ruta grabada?")) return;
+      clearPendingRecordedRouteResult();
       setRecorded(false);
       setRecordedTrackPoints(0);
       setPoints([]);
@@ -333,6 +339,7 @@ export default function CreateRoute() {
     };
     try {
       await saveCustomRoute(route);
+      clearPendingRecordedRouteResult();
       navigate("/rutas");
     } catch {
       setError("No se pudo guardar la ruta en el dispositivo.");
@@ -481,7 +488,7 @@ export default function CreateRoute() {
         )}
       </div>
       {mode === "walk" && !recorded ? (
-        <RouteRecorder onFinished={applyRecorded} onActiveChange={setRecorderBusy} />
+        <RouteRecorder onFinished={applyRecorded} />
       ) : (
         <MapView
           center={center}
